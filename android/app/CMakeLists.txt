@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(weread_runtime LANGUAGES CXX)
+add_library(node SHARED IMPORTED)
+set_target_properties(node PROPERTIES IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/libnode/bin/${ANDROID_ABI}/libnode.so")
+add_library(weread_runtime SHARED src/main/cpp/runtime.cpp)
+target_include_directories(weread_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libnode/include/node")
+target_compile_features(weread_runtime PRIVATE cxx_std_17)
+target_link_libraries(weread_runtime node log)
