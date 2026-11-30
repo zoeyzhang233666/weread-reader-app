@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.addJavascriptInterface(new Bridge(), "AndroidReader");
+        web.setWebChromeClient(new android.webkit.WebChromeClient());
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 return !req.getUrl().toString().startsWith(startUrl);
@@ -110,11 +111,11 @@ public class MainActivity extends Activity {
         setContentView(web); web.loadUrl(startUrl);
     }
     public class Bridge {
-        @JavascriptInterface public void copy(String text) {
-            runOnUiThread(() -> {
+        @JavascriptInterface public boolean copy(String text) {
+            try {
                 ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("微信读书章节", text));
-                if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(MainActivity.this, "已复制本章", Toast.LENGTH_SHORT).show();
-            });
+                return true;
+            } catch (RuntimeException error) { return false; }
         }
         @JavascriptInterface public void share(String text) {
             runOnUiThread(() -> {
@@ -130,7 +131,7 @@ public class MainActivity extends Activity {
                 if (android.os.Build.VERSION.SDK_INT < 29) { Toast.makeText(MainActivity.this, "请截图后在微信扫一扫中选择相册", Toast.LENGTH_LONG).show(); return; }
                 Uri uri = null;
                 try {
-                    if (!data.startsWith("data:image/png;base64,") || data.length() > 2000000) throw new IOException("二维码格式无效");
+                    if ((!data.startsWith("data:image/png;base64,") && !data.startsWith("data:image/gif;base64,")) || data.length() > 2000000) throw new IOException("二维码格式无效");
                     byte[] bytes = android.util.Base64.decode(data.substring(data.indexOf(',')+1), android.util.Base64.DEFAULT);
                     android.content.ContentValues values = new android.content.ContentValues();
                     values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "WereadLogin-" + System.currentTimeMillis() + ".png");
@@ -139,7 +140,7 @@ public class MainActivity extends Activity {
                     values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 1);
                     uri = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
                     if (uri == null) throw new IOException("无法保存");
-                    try (OutputStream out = getContentResolver().openOutputStream(uri)) { if (out == null) throw new IOException("无法写入"); out.write(bytes); }
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) { if (out == null) throw new IOException("无法写入"); android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length); if (bitmap == null) throw new IOException("二维码解码失败"); try { if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)) throw new IOException("二维码保存失败"); } finally { bitmap.recycle(); } }
                     values.clear(); values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0); getContentResolver().update(uri, values, null, null);
                     Toast.makeText(MainActivity.this, "二维码已保存，请在微信扫一扫中选择相册", Toast.LENGTH_LONG).show();
                 } catch (Exception error) { if (uri != null) getContentResolver().delete(uri,null,null); Toast.makeText(MainActivity.this, "请截图后扫码", Toast.LENGTH_LONG).show(); }
@@ -147,7 +148,7 @@ public class MainActivity extends Activity {
         }
     }
     @Override public void onBackPressed() {
-        if (web != null) web.evaluateJavascript("window.readerBack && window.readerBack()", null);
+        if (web != null) web.evaluateJavascript("window.readerBack && window.readerBack()", value -> { if ("false".equals(value)) finish(); });
         else super.onBackPressed();
     }
     @Override protected void onDestroy() {
