@@ -1,6 +1,6 @@
 // Dedicated executable: never compare argv[1] with import.meta.url.
 import { writeFileSync, renameSync } from 'node:fs'
-const [, , token, ready] = process.argv
+const [, , token, ready, nativePort] = process.argv
 let server
 function reportFailure(error) {
   const detail = String(error?.stack || error || 'unknown error')
@@ -15,7 +15,9 @@ try {
   const {createReaderServer} = await import('./server.mjs')
   const {createService} = await import('../src/service.js')
   const {withAndroidLogin} = await import('./login-flow.mjs')
-  server = createReaderServer(withAndroidLogin(createService()), token)
+  const {nativeLoginPoll} = await import('./native-login.mjs')
+  const options = nativePort ? {poll:nativeLoginPoll(Number(nativePort),token)} : {}
+  server = createReaderServer(withAndroidLogin(createService(), options), token)
   await new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', resolve)

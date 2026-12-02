@@ -85,3 +85,28 @@ test('Android login retries transient poll and verification failure without disc
   assert.equal((await service.waitQr({uid:'test'})).status,'expired')
   assert.equal(networkIssue(err()),'ECONNRESET')
 })
+
+import {createServer as createTcpServer} from 'node:net'
+import {nativeLoginPoll} from './native-login.mjs'
+test('Android native bridge protocol maps successful confirmation and timeout without exposing token',async()=>{
+  const token='c'.repeat(64);let calls=0
+  const bridge=createTcpServer(socket=>{
+    let buffer=''
+    socket.on('data',data=>{
+      buffer+=data
+      if(!buffer.includes('\n'))return
+      const req=JSON.parse(buffer.split('\n')[0])
+      assert.equal(req.token,token);assert.equal(req.uid,'test-qr')
+      calls++
+      socket.end(JSON.stringify(calls===1?{error:'ETIMEDOUT'}:{status:200,data:{vid:'1',skey:'test-only'}})+'\n')
+    })
+  })
+  await new Promise(r=>bridge.listen(0,'127.0.0.1',r))
+  try{
+    const poll=nativeLoginPoll(bridge.address().port,token)
+    assert.equal((await poll('test-qr')).status,'pending')
+    const result=await poll('test-qr')
+    assert.equal(result.status,'ok')
+    assert.equal(result.info.vid,'1')
+  }finally{await new Promise(r=>bridge.close(r))}
+})

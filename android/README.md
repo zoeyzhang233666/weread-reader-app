@@ -26,3 +26,7 @@ APK：android/app/build/outputs/apk/debug/app-debug.apk。GitHub Actions 的 And
 ## 启动回归测试
 
 独立入口 `android/start-reader.mjs` 无路径字符串相等判断。CI 会以实际 Node 子进程从符号链接路径启动共享服务，检查首页、登录状态和进程存活；这仍不能代替 Android 实机测试。启动失败时会显示可选中复制的错误详情，不再只显示退出码。
+
+## Android 扫码确认网络修复（0.1.3）
+
+扫码确认长轮询使用 Android HttpsURLConnection，不再由 Node fetch 连接微信读书 getinfo。原生服务仅绑定随机 loopback 端口、验证随机令牌，只能请求固定的微信读书 HTTPS 确认接口。保持系统 TLS 验证，不记录凭证；返回 App 或点击确认后开始查询，避免在微信扫码期间提前发起长轮询。45 秒读取超时，仍保持同一二维码的确认状态。Node 测试覆盖桥接协议和登录状态，但真实微信登录需实机验证。

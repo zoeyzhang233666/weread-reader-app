@@ -36,7 +36,7 @@ export async function createQrSession() {
   }
 }
 
-function classifyLoginInfo(data) {
+export function classifyLoginInfo(data) {
   if (!data || typeof data !== 'object') return { status: 'pending' }
   const logic = String(data.logicCode || data.errcode || data.errCode || '')
   const msg = data.errMsg || data.errmsg || data.msg || ''

@@ -22,15 +22,16 @@ async function startQr(){
     button('保存二维码到相册',()=>{if(window.AndroidReader)AndroidReader.saveQr(qr.qrDataUrl);else message('请截图保存二维码')},'primary'),
     button('刷新二维码',startQr),hint)
   let otp='',confirmed=false, deadline=Date.now()+Math.max(60,Number(qr.expiresInSec)||180)*1000
-  let wake=null
-  const resume=button('我已在微信确认，继续登录',()=>{if(wake)wake()})
+  let wake=null, begin=false
+  const resume=button('我已在微信确认，继续登录',()=>{begin=true;if(wake)wake()})
   main.append(resume)
   function delay(ms){return new Promise(resolve=>{let t=setTimeout(done,ms);function done(){clearTimeout(t);wake=null;resolve()}wake=done})}
-  const onVisible=()=>{if(!document.hidden&&wake)wake()}
+  const onVisible=()=>{if(!document.hidden){begin=true;if(wake)wake()}}
   document.addEventListener('visibilitychange',onVisible)
   try{
     let errors=0
     while(id===epoch&&Date.now()<deadline){
+      if(!begin||document.hidden){hint.textContent='请先在微信确认登录，再返回本 App；也可点击继续登录。';await delay(1000);continue}
       let r
       try{r=await api('auth/wait',{uid:qr.uid,otp})}
       catch(e){if(id!==epoch)return;errors++;hint.textContent='连接暂时中断，正在重试当前二维码…';await delay(Math.min(6000,1000*errors));continue}

@@ -28,10 +28,10 @@ export function withAndroidLogin(service, {
     if (!entry.info) {
       let result
       try {
-        result = await poll(entry.uid, {otp, timeoutMs:15000})
+        result = await poll(entry.uid, {otp, timeoutMs:60000})
       } catch (error) {
         const code = networkIssue(error)
-        return response(code?'retry':'error','poll',code?'扫码确认查询暂时失败（'+code+'），将继续等待。':'扫码确认查询失败，请刷新二维码。')
+        return response(code?'retry':'error','poll',code?'扫码确认网络暂时失败（'+code+'），正在重试原二维码。':'扫码确认查询失败，请刷新二维码。')
       }
       if (!current()) return response('expired','poll','登录会话已更换。')
       if (result.status !== 'ok') return {...result, phase:'poll'}

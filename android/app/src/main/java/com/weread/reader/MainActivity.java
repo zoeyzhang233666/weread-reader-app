@@ -55,11 +55,12 @@ public class MainActivity extends Activity {
                 byte[] bytes = new byte[32]; new SecureRandom().nextBytes(bytes);
                 StringBuilder token = new StringBuilder();
                 for (byte b : bytes) token.append(String.format("%02x", b & 255));
+                final int nativeLoginPort = NativeLogin.start(token.toString());
                 System.loadLibrary("node");
                 System.loadLibrary("weread_runtime");
                 new Thread(() -> {
                     try {
-                        int code = startNode(home.getAbsolutePath(), new String[]{"node", new File(bundle, "android/start-reader.mjs").getCanonicalPath(), token.toString(), ready.getAbsolutePath()});
+                        int code = startNode(home.getAbsolutePath(), new String[]{"node", new File(bundle, "android/start-reader.mjs").getCanonicalPath(), token.toString(), ready.getAbsolutePath(), String.valueOf(nativeLoginPort)});
                         String detail = errorFile.isFile() ? new String(Files.readAllBytes(errorFile.toPath()), StandardCharsets.UTF_8) : "未检测到启动错误详情";
                         startUrl = null;
                         failure = "阅读服务已退出 (" + code + ")\n" + detail + "\n请在系统设置中强行停止 App 后重试。";
