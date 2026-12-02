@@ -14,7 +14,8 @@ try {
   if (!/^[a-f0-9]{64}$/.test(token || '') || !ready) throw new Error('Missing private launch configuration')
   const {createReaderServer} = await import('./server.mjs')
   const {createService} = await import('../src/service.js')
-  server = createReaderServer(createService(), token)
+  const {withAndroidLogin} = await import('./login-flow.mjs')
+  server = createReaderServer(withAndroidLogin(createService()), token)
   await new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', resolve)

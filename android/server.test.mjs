@@ -56,3 +56,32 @@ test('real reader entry starts and stays reachable even via a symlinked Android-
     await rm(dir,{recursive:true,force:true})
   }
 })
+
+import {withAndroidLogin,networkIssue} from './login-flow.mjs'
+test('Android login retries transient poll and verification failure without discarding QR confirmation',async()=>{
+  let calls=0, verifies=0, saved='', reloaded=0
+  const err=()=>new TypeError('fetch failed',{cause:{code:'ECONNRESET'}})
+  const service=withAndroidLogin({startQr:async()=>({uid:'test',expiresInSec:180}),status:()=>{reloaded++},logout:async()=>({ok:true})},{
+    poll:async()=>{calls++;if(calls===1)throw err();return {status:'ok',info:{vid:'1',skey:'test-only'}}},
+    finish:async(info,{getUser})=>{assert.equal(info.vid,'1');return (await getUser()).cookie},
+    verify:async()=>{verifies++;if(verifies===1)throw err();return {cookie:'verified-test-cookie'}},
+    persist:cookie=>{saved=cookie},
+  })
+  await service.startQr()
+  const poll=await service.waitQr({uid:'test'})
+  assert.equal(poll.status,'retry')
+  assert.equal(poll.phase,'poll')
+  const verify=await service.waitQr({uid:'test'})
+  assert.equal(verify.status,'retry')
+  assert.equal(verify.confirmed,true)
+  assert.equal(saved,'')
+  const ok=await service.waitQr({uid:'test'})
+  assert.equal(ok.status,'ok')
+  assert.equal(calls,2)
+  assert.equal(saved,'verified-test-cookie')
+  assert.equal(reloaded,1)
+  assert.equal((await service.waitQr({uid:'test'})).status,'ok')
+  await service.logout()
+  assert.equal((await service.waitQr({uid:'test'})).status,'expired')
+  assert.equal(networkIssue(err()),'ECONNRESET')
+})

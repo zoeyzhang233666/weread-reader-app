@@ -42,6 +42,6 @@ export function createReaderServer(service, token) {
         if (path === 'api/auth/logout') return send(200, await service.logout())
       }
       return send(404,{error:'Not found'})
-    } catch (error) { return send(500,{error:String(error?.message || error)}) }
+    } catch (error) { const code=String(error?.cause?.code||''); const detail=/^[A-Z][A-Z0-9_]{1,60}$/.test(code)?' ('+code+')':''; return send(500,{error:String(error?.message || error)+detail}) }
   })
 }
