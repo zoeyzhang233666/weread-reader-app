@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { resolve, dirname } from 'node:path'
 
@@ -43,15 +43,5 @@ export function createReaderServer(service, token) {
       }
       return send(404,{error:'Not found'})
     } catch (error) { return send(500,{error:String(error?.message || error)}) }
-  })
-}
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [, , token, ready] = process.argv
-  if (!/^[a-f0-9]{64}$/.test(token || '') || !ready) throw new Error('Missing private launch configuration')
-  const {createService} = await import('../src/service.js')
-  const server = createReaderServer(createService(),token)
-  server.listen(0,'127.0.0.1',() => {
-    writeFileSync(ready+'.tmp',JSON.stringify({port:server.address().port}),{mode:0o600})
-    renameSync(ready+'.tmp',ready)
   })
 }

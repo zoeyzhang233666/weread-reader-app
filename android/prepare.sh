@@ -19,5 +19,5 @@ cp "$lib" android/app/libnode/bin/arm64-v8a/
 cp -R "$(dirname "$header")/." android/app/libnode/include/node/
 cp -R src android/app/src/main/assets/reader-bundle/
 cp package.json android/app/src/main/assets/reader-bundle/
-cp android/server.mjs android/app/src/main/assets/reader-bundle/android/
+cp android/server.mjs android/start-reader.mjs android/app/src/main/assets/reader-bundle/android/
 cp -R android/web android/app/src/main/assets/reader-bundle/android/

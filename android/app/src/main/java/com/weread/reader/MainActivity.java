@@ -45,11 +45,13 @@ public class MainActivity extends Activity {
         started = true;
         new Thread(() -> {
             try {
-                File home = context.getFilesDir();
+                File home = context.getFilesDir().getCanonicalFile();
                 File bundle = new File(home, "reader-bundle");
                 copyAssets(context.getAssets(), "reader-bundle", bundle);
                 File ready = new File(home, "reader-ready.json");
                 Files.deleteIfExists(ready.toPath());
+                File errorFile = new File(home, "reader-ready.json.error");
+                Files.deleteIfExists(errorFile.toPath());
                 byte[] bytes = new byte[32]; new SecureRandom().nextBytes(bytes);
                 StringBuilder token = new StringBuilder();
                 for (byte b : bytes) token.append(String.format("%02x", b & 255));
@@ -57,8 +59,10 @@ public class MainActivity extends Activity {
                 System.loadLibrary("weread_runtime");
                 new Thread(() -> {
                     try {
-                        int code = startNode(home.getAbsolutePath(), new String[]{"node", new File(bundle, "android/server.mjs").getAbsolutePath(), token.toString(), ready.getAbsolutePath()});
-                        failure = "阅读服务已退出 (" + code + ")，请关闭 App 后重试。";
+                        int code = startNode(home.getAbsolutePath(), new String[]{"node", new File(bundle, "android/start-reader.mjs").getCanonicalPath(), token.toString(), ready.getAbsolutePath()});
+                        String detail = errorFile.isFile() ? new String(Files.readAllBytes(errorFile.toPath()), StandardCharsets.UTF_8) : "未检测到启动错误详情";
+                        startUrl = null;
+                        failure = "阅读服务已退出 (" + code + ")\n" + detail + "\n请在系统设置中强行停止 App 后重试。";
                     } catch (Throwable error) { failure = "启动失败：" + error.getMessage(); }
                 }, "weread-node").start();
                 for (int i = 0; i < 300 && failure == null; i++) {
@@ -88,7 +92,7 @@ public class MainActivity extends Activity {
         handler.post(new Runnable() {
             @Override public void run() {
                 if (isFinishing() || isDestroyed()) return;
-                if (failure != null) { status.setText(failure); return; }
+                if (failure != null) { status.setText(failure); status.setTextIsSelectable(true); status.setPadding(24,24,24,24); return; }
                 if (startUrl != null) { openReader(); return; }
                 handler.postDelayed(this, 250);
             }

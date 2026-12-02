@@ -22,3 +22,7 @@ APK：android/app/build/outputs/apk/debug/app-debug.apk。GitHub Actions 的 And
 3. 核对中文正文、图片、表格、上一章/下一章；复制章节后粘贴到 ChatGPT，确认是完整当前章节且包含书名和章节名。
 4. 用系统分享发送本章文本；关闭、重开应用验证登录态；退出登录再登录。
 5. 验证 Android 16/16KB 页设备启动与网络访问。当前仅源码和 CI 构建流程，不宣称实机测试通过。
+
+## 启动回归测试
+
+独立入口 `android/start-reader.mjs` 无路径字符串相等判断。CI 会以实际 Node 子进程从符号链接路径启动共享服务，检查首页、登录状态和进程存活；这仍不能代替 Android 实机测试。启动失败时会显示可选中复制的错误详情，不再只显示退出码。
