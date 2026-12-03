@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createDownloadDelivery } from '../src/server/downloadDelivery.js'
 
@@ -34,7 +35,7 @@ async function startReader(t) {
   await writeFile(join(home, '.weread-reader/session.json'), JSON.stringify({ cookie: 'wr_test=fixture', cookieUpdatedAt: Date.now() }))
   const deliveryPort = await unusedPort()
   const privateOrigin = 'https://weread.example.test'
-  const child = spawn(process.execPath, ['--import', fixture.href, serverEntry.pathname], {
+  const child = spawn(process.execPath, ['--import', fixture.href, fileURLToPath(serverEntry)], {
     env: {
       ...process.env, HOME: home, USERPROFILE: home, WEREAD_HOST: '127.0.0.1',
       WEREAD_PORT: '0', WEREAD_DOWNLOAD_PORT: String(deliveryPort), WEREAD_DOWNLOAD_BASE_URL: privateOrigin, WEREAD_EPUBCHECK: '',
