@@ -27,6 +27,7 @@ function u32(n) {
  * @returns {Buffer}
  */
 export function buildZip(entries) {
+  if (entries.length >= 0xffff) throw new Error('ZIP 文件条目超过支持上限')
   const locals = []
   const centrals = []
   let offset = 0
@@ -34,8 +35,14 @@ export function buildZip(entries) {
   for (const entry of entries) {
     const name = Buffer.from(String(entry.name), 'utf8')
     const raw = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data), 'utf8')
+    if (!name.length || name.length > 0xffff || raw.length >= 0xffffffff) {
+      throw new Error('ZIP 文件条目过大或名称无效')
+    }
     const store = Boolean(entry.store) || entry.name === 'mimetype'
     const compressed = store ? raw : deflateRawSync(raw)
+    if (offset + 30 + name.length + compressed.length >= 0xffffffff) {
+      throw new Error('导出文件超过 ZIP 容器容量')
+    }
     const method = store ? 0 : 8
     const crc = crc32(raw)
 
@@ -80,6 +87,7 @@ export function buildZip(entries) {
   }
 
   const centralDir = Buffer.concat(centrals)
+  if (offset + centralDir.length + 22 >= 0xffffffff) throw new Error('导出文件超过 ZIP 容器容量')
   const end = Buffer.concat([
     u32(0x06054b50),
     u16(0),

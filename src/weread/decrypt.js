@@ -49,7 +49,7 @@ export function chk(data) {
   if (!data || data.length <= 32) return data ?? ''
   const header = data.slice(0, 32)
   const body = data.slice(32)
-  return header === md5(body).toUpperCase() ? body : ''
+  return header.toLowerCase() === md5(body) ? body : ''
 }
 
 export function dH(data) {

@@ -684,7 +684,7 @@ async function downloadBookFile(book) {
     const filename = decodeURIComponent(
       match?.[1] || match?.[2] || status.filename || `${book.title || book.bookId}.bin`,
     )
-    const note = decodeURIComponent(res.headers.get('x-weread-note') || status.note || '')
+    const warnings = (status.warnings || []).join('。')
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -693,7 +693,7 @@ async function downloadBookFile(book) {
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
-    showToast(note ? `已下载 ${filename}` : `已下载 ${filename}`)
+    showToast(warnings ? `已下载 ${filename}。 ${warnings}` : `已下载 ${filename}`)
   } catch (error) {
     showError(error.message)
   } finally {

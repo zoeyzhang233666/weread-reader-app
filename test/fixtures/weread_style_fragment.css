@@ -1,0 +1,6 @@
+/* Regression fixture for markup-shaped headings in a CSS comment. */
+/*<h1>一级标题*/
+/*<h6>六级标题*/
+.cover { margin: 0; }
+h1 { font-size: 1.5em; }
+.notice::before { content: "A&B"; }

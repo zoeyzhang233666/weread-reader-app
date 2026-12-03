@@ -208,7 +208,8 @@ stdio 进程会读本机 `~/.weread-reader/`。若未登录：
 | `weread_list_bookshelf` | 书架（含每本书的 `groups` / `groupNames`，官方书 + 导入 TXT/EPUB） |
 | `weread_list_bookshelf_groups` | 书架文件夹列表（`groupId` / 名称 / 书籍数） |
 | `weread_list_bookshelf_group_books` | 按分组 ID 或名称列出文件夹内全部书（如「神作」「仙草」） |
-| `weread_download_book` | 按书架格式导出到本机 downloads（txt→txt，epub/pdf→重建 epub） |
+| `weread_download_book` | 导出并保存到本机。HTTP/Tunnel 返回可在浏览器打开的下载页，stdio 返回本机文件路径。 |
+| `weread_download_status` | HTTP/Tunnel 查询导出是否就绪、失败原因和下载链接。 |
 | `weread_get_book_info` | 元数据（Cookie） |
 | `weread_list_chapters` | 目录 |
 | `weread_get_chapter` | 单章；**默认**图文 + ImageContent |
@@ -240,8 +241,8 @@ stdio 进程会读本机 `~/.weread-reader/`。若未登录：
 
 | 平台 | 文件（Release 或本地 `dist/`） |
 |------|------|
-| Mac M 芯片 | `WereadReader-0.2.6-mac-arm64.dmg` / `.zip` |
-| Windows x64 | `WereadReader-0.2.6-win-x64.zip` → `WereadReader.bat` |
+| Mac M 芯片 | `WereadReader-0.2.7-mac-arm64.dmg` / `.zip` |
+| Windows x64 | `WereadReader-0.2.7-win-x64.zip` → `WereadReader.bat` |
 
 ```sh
 cd /Users/edy/weread-reader-app
