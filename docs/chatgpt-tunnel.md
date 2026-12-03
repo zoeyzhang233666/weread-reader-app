@@ -162,3 +162,34 @@ Windows：同样需要 Weread 便携包 + 官方 Windows 版 `tunnel-client`，�
 - 隧道只转发 MCP JSON-RPC，不把微信读书账号密码交给第三方业务服务器  
 - Runtime API Key 不要提交 git；保存在 `~/.weread-reader/tunnel-runtime-api-key.txt`，启动器读该文件（也可环境变量 `CONTROL_PLANE_API_KEY`）  
 - 仓库建议 **私有**（含个人 Tunnel ID / 组织 ID）
+
+
+## 七、从 ChatGPT 下载书籍
+
+让 ChatGPT 用 `weread_list_bookshelf` 的 `keyword` 从书架查找书名，再调用 `weread_download_book`。HTTP/Tunnel 会立即返回下载页，后台继续导出并校验。下载页显示进度和失败原因，校验并保存成功后才提供「保存文件」。也可以用 `weread_download_status` 查询状态。文件同时保存于运行服务的设备的 `~/.weread-reader/downloads/`。本地 stdio 工具仍直接返回文件路径。
+
+默认下载页要在运行 Weread Reader 的电脑上打开。若聊天中的链接无法点击，把完整地址（含 `#` 后的凭证）复制到这台电脑的浏览器。Secure MCP Tunnel 负责 MCP 消息，下载页由浏览器直接访问。 [OpenAI Secure MCP Tunnel 文档](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+
+**跨设备私密下载**
+
+若两个设备都在同一私有网络，可在 Weread Reader 主机上使用 Tailscale Serve。先按组织的访问规则允许自己的账号访问该主机，在主机执行以下命令。
+
+```sh
+tailscale serve --bg http://127.0.0.1:17832
+```
+
+用 Serve 显示的 HTTPS 源地址启动 Weread Reader，例如从项目目录运行以下命令。
+
+```sh
+WEREAD_DOWNLOAD_BASE_URL=https://reader.example.ts.net node src/server/index.js
+```
+
+下载代理只转发上述独立端口。可用 `WEREAD_DOWNLOAD_PORT` 修改端口，并同步调整代理。网页、设置、登录与 MCP 继续使用原端口，OpenAI Tunnel 配置无需修改。使用私有 Serve 或组织已认证的 HTTPS 反向代理，并由用户在同一私有网络中的浏览器打开 ChatGPT 返回的完整链接。 [Tailscale Serve 设置](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+- 凭证只对应一次导出的文件，导出完成后可在 30 分钟内重试。退出微信读书登录或重启进程会撤销凭证。请只把完整链接交给书籍的授权接收者。
+- 通用远程客户端可用链接片段中的凭证作为 `Authorization: Bearer …`，请求同一源的 `/weread-download/status` 或 `/weread-download/file`。文件端点支持 GET、HEAD 和单字节区间，浏览器页面用普通表单接收流式附件。
+- 现有连接器若缓存旧工具，先刷新工具或新开对话；仍看不到 `weread_download_status` 时，重新连接同一条 Tunnel。
+
+**EPUB 校验**
+
+导出默认检查 XHTML/XML、章节目标、资源引用和打包边界。上游缺少正文或必要资源时，导出会报错。可在启动服务前把 `WEREAD_EPUBCHECK` 设为已安装的 EPUBCheck 可执行文件路径，强制追加完整的 EPUBCheck 校验，校验失败时网页和 MCP 均不提供文件。 [W3C EPUBCheck](https://www.w3.org/publishing/epubcheck/)

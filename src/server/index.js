@@ -7,6 +7,7 @@ import { applySystemProxy } from '../net/systemProxy.js'
 import { createService } from '../service.js'
 import { dataDir } from '../store.js'
 import { createMcpHandler } from './mcp.js'
+import { createDownloadDelivery, downloadContentDisposition } from './downloadDelivery.js'
 
 // Corp networks: browser uses system proxy; Node fetch needs env + --use-env-proxy.
 const proxyInfo = applySystemProxy()
@@ -17,7 +18,12 @@ const PORT = Number(process.env.WEREAD_PORT || 17831)
 const HOST = process.env.WEREAD_HOST || '127.0.0.1'
 
 const service = createService()
-const mcp = createMcpHandler(service)
+const privateDownloadOrigin = process.env.WEREAD_DOWNLOAD_BASE_URL?.trim()
+const delivery = createDownloadDelivery(service, {
+  localOrigin: () => `http://127.0.0.1:${server.address().port}`,
+  privateOrigin: privateDownloadOrigin,
+})
+const mcp = createMcpHandler(service, delivery)
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -36,7 +42,7 @@ function sendJson(res, status, payload) {
     'content-length': Buffer.byteLength(body),
     'cache-control': 'no-store',
     'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'content-type, mcp-session-id',
+    'access-control-allow-headers': 'content-type, mcp-session-id, mcp-protocol-version',
     'access-control-allow-methods': 'GET,POST,OPTIONS',
   })
   res.end(body)
@@ -122,11 +128,15 @@ async function handleApi(req, res, path) {
     }
     if (path === '/api/auth/qr/wait' && req.method === 'POST') {
       const body = await readJson(req)
-      sendJson(res, 200, await service.waitQr(body))
+      const result = await service.waitQr(body)
+      if (result.status === 'ok') delivery.revoke()
+      sendJson(res, 200, result)
       return
     }
     if (path === '/api/auth/logout' && req.method === 'POST') {
-      sendJson(res, 200, await service.logout())
+      const result = await service.logout()
+      delivery.revoke()
+      sendJson(res, 200, result)
       return
     }
     if (path === '/api/shelf' && req.method === 'GET') {
@@ -216,7 +226,7 @@ async function handleApi(req, res, path) {
       res.writeHead(200, {
         'content-type': exported.mimeType || 'application/octet-stream',
         'content-length': exported.buffer.length,
-        'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        'content-disposition': downloadContentDisposition(filename),
         'cache-control': 'no-store',
         'access-control-allow-origin': '*',
         'x-weread-format': exported.format || '',
@@ -245,7 +255,7 @@ async function handleApi(req, res, path) {
         res.writeHead(200, {
           'content-type': exported.mimeType || 'application/octet-stream',
           'content-length': exported.buffer.length,
-          'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          'content-disposition': downloadContentDisposition(filename),
           'cache-control': 'no-store',
           'access-control-allow-origin': '*',
           'x-weread-format': exported.format || '',
@@ -270,7 +280,22 @@ async function handleApi(req, res, path) {
   }
 }
 
+function trustedMcpRequest(req) {
+  try {
+    const local = ['localhost', '127.0.0.1', '[::1]']
+    const host = new URL('http://' + req.headers.host)
+    if (!local.includes(host.hostname) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return false
+    return !req.headers.origin || new URL(req.headers.origin).origin === host.origin
+  } catch {
+    return false
+  }
+}
+
 async function handleMcp(req, res) {
+  if (!trustedMcpRequest(req)) {
+    sendJson(res, 403, { error: 'MCP requires a trusted local origin' })
+    return
+  }
   if (req.method === 'GET') {
     sendJson(res, 200, {
       name: 'weread-reader',
@@ -289,16 +314,18 @@ async function handleMcp(req, res) {
   }
   try {
     const message = await readJson(req)
+    const protocol = String(req.headers['mcp-protocol-version'] || '')
+    const options = { resourceLinks: /^\d{4}-\d{2}-\d{2}$/.test(protocol) && protocol >= '2025-06-18' }
     if (Array.isArray(message)) {
       const replies = []
       for (const item of message) {
-        const reply = await mcp.handleRpc(item)
+        const reply = await mcp.handleRpc(item, options)
         if (reply) replies.push(reply)
       }
       sendJson(res, 200, replies)
       return
     }
-    const reply = await mcp.handleRpc(message)
+    const reply = await mcp.handleRpc(message, options)
     if (reply == null) {
       res.writeHead(202, {
         'access-control-allow-origin': '*',
@@ -316,14 +343,28 @@ async function handleMcp(req, res) {
   }
 }
 
+async function handleDelivery(req, res, path) {
+  try {
+    await delivery.serve(req, res, path)
+  } catch {
+    if (!res.headersSent && !res.destroyed) sendText(res, 500, '无法读取下载文件')
+    else res.destroy()
+  }
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${HOST}`)
   const path = url.pathname
 
+  if (delivery.matches(path)) {
+    await handleDelivery(req, res, path)
+    return
+  }
+
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'access-control-allow-origin': '*',
-      'access-control-allow-headers': 'content-type, mcp-session-id',
+      'access-control-allow-headers': 'content-type, mcp-session-id, mcp-protocol-version',
       'access-control-allow-methods': 'GET,POST,OPTIONS',
     })
     res.end()
@@ -348,7 +389,7 @@ const server = createServer(async (req, res) => {
     })
     return
   }
-  if (path === '/mcp' || path.startsWith('/mcp/')) {
+  if (path === '/mcp' || path === '/mcp/') {
     await handleMcp(req, res)
     return
   }
@@ -367,7 +408,7 @@ const server = createServer(async (req, res) => {
 })
 
 server.listen(PORT, HOST, () => {
-  const base = `http://${HOST}:${PORT}`
+  const base = `http://${HOST}:${server.address().port}`
   console.log(`[weread-reader] UI     ${base}`)
   console.log(`[weread-reader] MCP    ${base}/mcp`)
   console.log(`[weread-reader] health ${base}/health`)
@@ -382,3 +423,17 @@ server.listen(PORT, HOST, () => {
     console.log('[weread-reader] proxy  none (browser may still use system proxy; if QR login fails on corp net, set HTTPS_PROXY)')
   }
 })
+
+if (privateDownloadOrigin) {
+  const downloadPort = Number(process.env.WEREAD_DOWNLOAD_PORT || 17832)
+  if (!Number.isInteger(downloadPort) || downloadPort < 1 || downloadPort > 65535 || downloadPort === PORT) {
+    throw new Error('WEREAD_DOWNLOAD_PORT 必须是独立的有效端口')
+  }
+  const downloadServer = createServer((req, res) => {
+    const path = new URL(req.url || '/', 'http://127.0.0.1').pathname
+    void handleDelivery(req, res, path)
+  })
+  downloadServer.listen(downloadPort, '127.0.0.1', () => {
+    console.log(`[weread-reader] Private download proxy target: http://127.0.0.1:${downloadPort}`)
+  })
+}

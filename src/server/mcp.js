@@ -2,14 +2,14 @@
 
 export const SERVER_INFO = {
   name: 'weread-reader',
-  version: '0.2.6-reader-no-flash',
+  version: '0.2.7-epub-delivery',
 }
 
 export const TOOLS = [
   {
     name: 'weread_server_info',
     description:
-      'ALWAYS call this first to verify the Weread MCP build. Returns version (expect 0.2.6-reader-no-flash), chapter ImageContent support, bookshelf groups, and whether the official WEREAD_API_KEY (wrk-) is configured for reading stats/notes/search.',
+      'Returns MCP version, chapter ImageContent support, download delivery capabilities, and whether the official WEREAD_API_KEY is configured.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -156,7 +156,7 @@ export const TOOLS = [
   {
     name: 'weread_list_bookshelf',
     description:
-      'List books on the logged-in WeChat Reading bookshelf (official store + user-imported TXT/EPUB/PDF). Each book includes groups/groupIds/groupNames for shelf folder membership.',
+      'List books on the logged-in bookshelf, including imports. Pass keyword to find a book by title for weread_download_book. The keyword filter uses the bookshelf session and does not need the official API Key.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -164,6 +164,7 @@ export const TOOLS = [
           type: 'boolean',
           description: 'Retry longer right after login when shelf may still be syncing.',
         },
+        keyword: { type: 'string', description: 'Optional title to match on the bookshelf' },
       },
       additionalProperties: false,
     },
@@ -222,7 +223,7 @@ export const TOOLS = [
   {
     name: 'weread_download_book',
     description:
-      'Download/export one bookshelf book to ~/.weread-reader/downloads/. Uses shelf format when possible: txt→.txt, epub→.epub; pdf shelf books are rebuilt as .epub because Weread only exposes HTML shards (original PDF bytes are not available). Returns saved path + note. Prefer the web UI Download button for browser file save.',
+      'Export a bookshelf book and save it on the Weread host. TXT stays TXT; EPUB and PDF shelf inputs produce validated EPUB. Over HTTP/Tunnel, returns a browser download link and pending jobId immediately. Give the user the complete link, including its fragment. Use weread_download_status to confirm readiness or see errors before reporting success. On stdio, returns the saved file path.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -231,6 +232,17 @@ export const TOOLS = [
       required: ['bookId'],
       additionalProperties: false,
     },
+  },
+  {
+    name: 'weread_download_status',
+    description: 'Check an HTTP/Tunnel export job by jobId. A running job is pending; report a successful export only when status is ready. The browser link can also wait for the export and show any error.',
+    inputSchema: {
+      type: 'object',
+      properties: { jobId: { type: 'string' } },
+      required: ['jobId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'weread_list_chapters',
@@ -376,8 +388,20 @@ function richResult(payload) {
   return { content }
 }
 
-export function createMcpHandler(service) {
-  async function callTool(name, args = {}) {
+export function createMcpHandler(service, delivery) {
+  function deliveryResult(payload, resourceLinks) {
+    const result = textResult(payload)
+    if (resourceLinks) result.content.push({
+      type: 'resource_link',
+      uri: payload.downloadUrl,
+      name: payload.filename || '微信读书下载页',
+      description: '在有权限的浏览器中打开，完成校验后可保存文件。',
+      mimeType: 'text/html',
+    })
+    return result
+  }
+
+  async function callTool(name, args = {}, { resourceLinks = false } = {}) {
     try {
       switch (name) {
         case 'weread_server_info':
@@ -385,10 +409,11 @@ export function createMcpHandler(service) {
             name: SERVER_INFO.name,
             version: SERVER_INFO.version,
             imageCapable: true,
+            downloadDelivery: delivery ? ['host_file', 'browser_link'] : ['host_file'],
             officialApi: service.officialStatus(),
             chapterAuth: 'cookie/QR via Start Weread.command',
             officialAuth: 'WEREAD_API_KEY wrk- via weread_set_official_key or ~/.weread-reader/official-api-key.txt',
-            tools: TOOLS.map(t => t.name),
+            tools: tools.map(t => t.name),
             note: 'If ChatGPT only lists old tools, delete/re-add the Tunnel connector and start a new chat.',
           })
         case 'weread_status':
@@ -441,7 +466,11 @@ export function createMcpHandler(service) {
           ))
         case 'weread_list_bookshelf': {
           const shelf = await service.shelf({ patient: Boolean(args.patient) })
+          const keyword = String(args.keyword || '').trim().normalize('NFKC').toLowerCase()
+          const books = (shelf.books || []).filter((book) =>
+            !keyword || String(book.title).normalize('NFKC').toLowerCase().includes(keyword))
           return textResult({
+            ...(keyword ? { matchedBookCount: books.length } : {}),
             bookCount: shelf.bookCount ?? shelf.books?.length ?? 0,
             groupCount: shelf.groupCount ?? shelf.groups?.length ?? 0,
             groups: (shelf.groups || []).map((g) => ({
@@ -449,7 +478,7 @@ export function createMcpHandler(service) {
               name: g.name,
               bookCount: g.bookCount,
             })),
-            books: (shelf.books || []).map(book => ({
+            books: books.map(book => ({
               bookId: book.bookId,
               title: book.title,
               author: book.author,
@@ -491,8 +520,13 @@ export function createMcpHandler(service) {
         }
         case 'weread_get_book_info':
           return textResult(await service.bookInfo(String(args.bookId || '')))
+        case 'weread_download_status':
+          if (!delivery) return errorResult('下载状态工具适用于 HTTP/Tunnel，stdio 会直接返回导出结果。')
+          return deliveryResult(delivery.status(String(args.jobId || '')), resourceLinks)
         case 'weread_download_book': {
-          const body = await service.downloadBook(String(args.bookId || ''), { save: true })
+          const bookId = String(args.bookId || '').trim()
+          if (delivery) return deliveryResult(delivery.start(bookId), resourceLinks)
+          const body = await service.downloadBook(bookId, { save: true })
           return textResult({
             ok: true,
             bookId: body.bookId,
@@ -612,7 +646,9 @@ export function createMcpHandler(service) {
     }
   }
 
-  async function handleRpc(message) {
+  const tools = delivery ? TOOLS : TOOLS.filter(({ name }) => name !== 'weread_download_status')
+
+  async function handleRpc(message, options) {
     if (!message || typeof message !== 'object') {
       return {
         jsonrpc: '2.0',
@@ -644,14 +680,14 @@ export function createMcpHandler(service) {
         return reply({})
       }
       if (method === 'tools/list') {
-        return reply({ tools: TOOLS })
+        return reply({ tools })
       }
       if (method === 'tools/call') {
         const name = String(params?.name || '')
         const args = params?.arguments && typeof params.arguments === 'object'
           ? params.arguments
           : {}
-        const result = await callTool(name, args)
+        const result = await callTool(name, args, options)
         return reply(result)
       }
       return fail(-32601, `Method not found: ${method}`)
@@ -660,5 +696,5 @@ export function createMcpHandler(service) {
     }
   }
 
-  return { handleRpc, callTool, tools: TOOLS }
+  return { handleRpc, callTool, tools }
 }

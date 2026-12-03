@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { blocksToMarkdown, parseChapterBlocks, summarizeBlocksForMcp } from './chapterHtml.js'
 import { buildChaptersMarkdown, paragraphsFromText } from './exportText.js'
 import { parseChapterRange } from './range.js'
@@ -23,7 +24,7 @@ const MAX_IMAGE_LIMIT = 10
 const EXPORT_JOB_TTL_MS = 30 * 60 * 1000
 
 function makeExportJobId() {
-  return `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  return 'exp_' + randomBytes(24).toString('base64url')
 }
 
 function publicExportJob(job) {
@@ -41,6 +42,7 @@ function publicExportJob(job) {
     filename: job.filename || '',
     format: job.format || '',
     note: job.note || '',
+    warnings: job.warnings || [],
     error: job.error || '',
     imageCount: job.imageCount || 0,
     chapterCount: job.chapterCount || 0,
@@ -431,6 +433,7 @@ export function createService() {
           job.filename = exported.filename
           job.format = exported.format
           job.note = exported.note || ''
+          job.warnings = exported.warnings || []
           job.imageCount = exported.imageCount || 0
           job.chapterCount = exported.chapterCount || 0
           job.buffer = exported.buffer

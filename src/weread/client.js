@@ -7,6 +7,9 @@ const BASE = 'https://weread.qq.com'
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
 const PS = 'a2b325707a19e580g0186a2'
 const PC = '430321207a19e581g013ab0'
+const SHARD_ATTEMPTS = 4
+const RETRYABLE_SHARD_STATUS = new Set([408, 429, 500, 502, 503, 504])
+const EMPTY_CHECKSUM = 'd41d8cd98f00b204e9800998ecf8427e'
 const SHELF_SYNC_PARAMS = { synckey: 0, teenmode: 0, album: 1, onlyBookid: 0 }
 
 function headers(cookie, extra = {}) {
@@ -186,11 +189,12 @@ async function postJson(cookie, path, body) {
   return { status: res.status, data }
 }
 
-async function postText(cookie, path, body) {
+async function postText(cookie, path, body, signal) {
   const res = await fetch(new URL(path, BASE), {
     method: 'POST',
     headers: headers(cookie, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
+    signal,
   })
   const raw = await res.text()
   return { status: res.status, raw }
@@ -248,7 +252,7 @@ export async function getChapters(cookie, bookId) {
   })
   if (unauthorized(status, data)) throw new Error('登录已过期，请重新扫码登录。')
   if (status >= 400) throw new Error(`Weread HTTP ${status}`)
-  const entry = (data.data ?? []).find(item => item.bookId === bookId)
+  const entry = (data.data ?? []).find(item => String(item.bookId) === String(bookId))
   return (entry?.updated ?? []).map((chapter, index) => ({
     chapterUid: chapter.chapterUid,
     chapterIdx: chapter.chapterIdx ?? index,
@@ -257,7 +261,7 @@ export async function getChapters(cookie, bookId) {
   }))
 }
 
-async function fetchShard(cookie, shard, bookId, chapterUid, st) {
+async function requestShard(cookie, shard, bookId, chapterUid, st, signal) {
   const payload = {
     b: calcHash(bookId),
     c: calcHash(chapterUid),
@@ -268,9 +272,51 @@ async function fetchShard(cookie, shard, bookId, chapterUid, st) {
     pc: PC,
   }
   payload.s = sign(payload)
-  const { status, raw } = await postText(cookie, `/web/book/chapter/${shard}`, payload)
-  if (status < 200 || status >= 400 || !raw) return ''
-  return chk(raw)
+  return postText(cookie, `/web/book/chapter/${shard}`, payload, signal)
+}
+
+async function fetchShard(cookie, shard, bookId, chapterUid, st, verify = false) {
+  if (!verify) {
+    const { status, raw } = await requestShard(cookie, shard, bookId, chapterUid, st)
+    return status >= 200 && status < 300 ? chk(raw) : ''
+  }
+
+  const optional = shard === 'e_2'
+  const label = optional ? '章节样式分片' : `章节正文分片 ${shard}`
+  let failure
+  for (let attempt = 1; attempt <= SHARD_ATTEMPTS; attempt++) {
+    let response
+    try {
+      response = await requestShard(cookie, shard, bookId, chapterUid, st, AbortSignal.timeout(20_000))
+    } catch (error) {
+      if (!(error instanceof TypeError) && error.name !== 'TimeoutError') throw error
+      failure = error.name === 'TimeoutError' ? '请求超时' : '网络连接异常'
+    }
+
+    if (response) {
+      const { status, raw } = response
+      if (unauthorized(status)) throw new Error('登录已过期，请重新扫码登录。')
+      if (status < 200 || status >= 300) {
+        failure = `HTTP ${status}`
+        if (!RETRYABLE_SHARD_STATUS.has(status)) throw new Error(`${label}获取失败（${failure}）`)
+      } else {
+        const empty = !raw || (raw.length === 32 && raw.toLowerCase() === EMPTY_CHECKSUM)
+        if (optional && empty) return ''
+        let errorResponse
+        if (raw.trimStart().startsWith('{')) {
+          try { errorResponse = JSON.parse(raw) } catch {}
+        }
+        if (unauthorized(status, errorResponse)) throw new Error('登录已过期，请重新扫码登录。')
+        const content = chk(raw)
+        if (!empty && !errorResponse && content && (!optional || raw.length > 32)) return content
+        failure = empty ? '返回为空' : '校验失败'
+      }
+    }
+
+    if (attempt < SHARD_ATTEMPTS) await sleep(250 * 2 ** (attempt - 1))
+  }
+  const reason = failure === '校验失败' ? failure : `获取失败（${failure}）`
+  throw new Error(`${label}${reason}，已尝试 ${SHARD_ATTEMPTS} 次`)
 }
 
 export async function getBookInfo(cookie, bookId) {
@@ -307,8 +353,8 @@ export function normalizeBookInfo(data = {}, { chapterCount } = {}) {
   }
 }
 
-export async function getChapterContent(cookie, bookId, chapterUid) {
-  const info = await getBookInfo(cookie, bookId)
+export async function getChapterContent(cookie, bookId, chapterUid, { bookInfo, verifyShards } = {}) {
+  const info = bookInfo || await getBookInfo(cookie, bookId)
   const format = info.format || ''
   if (!format) {
     throw new Error('Could not read book format. The chapter may be paid, restricted, or the login is weak.')
@@ -317,10 +363,10 @@ export async function getChapterContent(cookie, bookId, chapterUid) {
   const uid = Number(chapterUid)
   if (format === 'epub' || format === 'pdf') {
     const [r0, r1, r2, r3] = await Promise.all([
-      fetchShard(cookie, 'e_0', bookId, uid, 0),
-      fetchShard(cookie, 'e_1', bookId, uid, 0),
-      fetchShard(cookie, 'e_2', bookId, uid, 1),
-      fetchShard(cookie, 'e_3', bookId, uid, 0),
+      fetchShard(cookie, 'e_0', bookId, uid, 0, verifyShards),
+      fetchShard(cookie, 'e_1', bookId, uid, 0, verifyShards),
+      fetchShard(cookie, 'e_2', bookId, uid, 1, verifyShards),
+      fetchShard(cookie, 'e_3', bookId, uid, 0, verifyShards),
     ])
     if (!(r0 && r1 && r3)) {
       throw new Error('Chapter shards failed checksum. Try re-login, or the chapter may be paid/trial-only.')
