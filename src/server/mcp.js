@@ -2,7 +2,7 @@
 
 export const SERVER_INFO = {
   name: 'weread-reader',
-  version: '0.2.7-epub-delivery',
+  version: '0.2.8-epub-delivery',
 }
 
 export const TOOLS = [

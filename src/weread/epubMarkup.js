@@ -48,12 +48,38 @@ export function isStylesheetLink(node) {
   return node.tagName === 'link' && attribute(node, 'rel').toLowerCase().split(/\s+/).includes('stylesheet')
 }
 
+const SELF_CLOSING_TITLE = /<title(?=[\s/])[^<>]*\/\s*>/i
+
+function parsePublicationHtml(source) {
+  if (!SELF_CLOSING_TITLE.test(source)) return parseHtml(source)
+  const document = parseHtml(source, { sourceCodeLocationInfo: true })
+  for (const node of elements(document)) {
+    const tag = node.sourceCodeLocation?.startTag
+    if (node.tagName === 'title' && node.namespaceURI === XHTML && tag &&
+        SELF_CLOSING_TITLE.test(source.slice(tag.startOffset, tag.endOffset))) {
+      // In HTML mode, an XHTML <title/> can otherwise consume the rest of the page.
+      return parseHtml(source.slice(0, tag.endOffset) + '</title>' + source.slice(tag.endOffset))
+    }
+  }
+  return document
+}
+
 export function parseChapter(html, style = '') {
-  const document = parseHtml(xmlChars(html))
+  const document = parsePublicationHtml(xmlChars(html))
   const root = document.childNodes.find((node) => node.tagName === 'html')
   const head = root.childNodes.find((node) => node.tagName === 'head')
   const body = root.childNodes.find((node) => node.tagName === 'body')
   const stylesheets = head.childNodes.filter((node) => node.tagName === 'style' || isStylesheetLink(node))
+  const ids = new Set()
+  for (const node of [root, ...stylesheets, ...elements(body)]) {
+    node.attrs = node.attrs.filter(({ name, prefix, value }) => {
+      if (!value || !((name === 'id' && (!prefix || prefix === 'xml')) || name === 'xml:id')) return true
+      // Fragment links keep the first target, as in the original HTML.
+      if (ids.has(value)) return false
+      ids.add(value)
+      return true
+    })
+  }
   for (const node of elements(body)) normalizeHtmlAttributes(node)
   return { root, body, stylesheets, style: unwrapStyle(style) }
 }
@@ -94,7 +120,14 @@ function serializeAttributes(node, namespace, parentNamespace) {
 function serialize(node, parentNamespace = XHTML) {
   if (node.nodeName === '#text') return xmlEscape(node.value)
   if (!node.tagName || ['script', 'base', 'template'].includes(node.tagName)) return ''
-  const { tagName, namespaceURI } = node
+  const { namespaceURI } = node
+  let { tagName } = node
+  if (tagName === 'meta' && namespaceURI === XHTML && /^wr-page-type2?$/i.test(attribute(node, 'name'))) return ''
+  // Some legacy chapters repeat the document title inside the body.
+  if (tagName === 'title' && namespaceURI === XHTML) {
+    if (!node.childNodes.some((child) => child.value?.trim())) return ''
+    tagName = 'span'
+  }
   const start = '<' + tagName + serializeAttributes(node, namespaceURI, parentNamespace)
   if (namespaceURI === XHTML && VOID.has(tagName)) return start + ' />'
   const children = tagName === 'style'
@@ -135,10 +168,12 @@ export function cssReferences(css, context = 'stylesheet') {
       const imageSet = /^(?:-webkit-)?image-set$/i.test(this.function?.name || '')
       if (node.type === 'Url' || (node.type === 'String' && (this.atrule?.name?.toLowerCase() === 'import' || imageSet))) {
         const type = this.atrule?.name?.toLowerCase()
+        const property = this.declaration?.property.toLowerCase()
         references.push({
           start: node.loc.start.offset, end: node.loc.end.offset, value: node.value,
           kind: type === 'font-face' ? 'font' : type === 'import' ? 'css' : 'image',
-          optional: this.declaration?.property.toLowerCase() === 'list-style-image',
+          optional: property === 'list-style-image',
+          background: !this.function && (property === 'background' || property === 'background-image'),
           quoted: node.type === 'String',
         })
       }

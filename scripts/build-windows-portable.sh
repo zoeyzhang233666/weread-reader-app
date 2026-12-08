@@ -6,7 +6,7 @@ VENDOR="$ROOT/.vendor"
 DIST="$ROOT/dist"
 STAGE="$DIST/WereadReader-win-x64"
 NODE_ZIP="$VENDOR/node-win-x64.zip"
-VERSION="0.2.7"
+VERSION="0.2.8"
 
 mkdir -p "$VENDOR" "$DIST"
 if [[ ! -f "$NODE_ZIP" ]]; then

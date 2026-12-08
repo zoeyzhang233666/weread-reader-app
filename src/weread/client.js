@@ -7,7 +7,7 @@ const BASE = 'https://weread.qq.com'
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
 const PS = 'a2b325707a19e580g0186a2'
 const PC = '430321207a19e581g013ab0'
-const SHARD_ATTEMPTS = 4
+const SHARD_RETRY_DELAYS = [250, 500, 1000, 4000, 12_000, 30_000]
 const RETRYABLE_SHARD_STATUS = new Set([408, 429, 500, 502, 503, 504])
 const EMPTY_CHECKSUM = 'd41d8cd98f00b204e9800998ecf8427e'
 const SHELF_SYNC_PARAMS = { synckey: 0, teenmode: 0, album: 1, onlyBookid: 0 }
@@ -197,7 +197,7 @@ async function postText(cookie, path, body, signal) {
     signal,
   })
   const raw = await res.text()
-  return { status: res.status, raw }
+  return { status: res.status, raw, retryAfter: res.headers.get('retry-after') }
 }
 
 function unauthorized(status, data) {
@@ -275,7 +275,13 @@ async function requestShard(cookie, shard, bookId, chapterUid, st, signal) {
   return postText(cookie, `/web/book/chapter/${shard}`, payload, signal)
 }
 
-async function fetchShard(cookie, shard, bookId, chapterUid, st, verify = false) {
+function retryAfterMs(value) {
+  if (!value) return 0
+  if (/^\d+$/.test(value)) return Number(value) * 1000
+  return Math.max(0, Date.parse(value) - Date.now()) || 0
+}
+
+async function fetchShard(cookie, shard, bookId, chapterUid, st, verify = false, onShardRetry) {
   if (!verify) {
     const { status, raw } = await requestShard(cookie, shard, bookId, chapterUid, st)
     return status >= 200 && status < 300 ? chk(raw) : ''
@@ -283,8 +289,9 @@ async function fetchShard(cookie, shard, bookId, chapterUid, st, verify = false)
 
   const optional = shard === 'e_2'
   const label = optional ? '章节样式分片' : `章节正文分片 ${shard}`
+  const attempts = SHARD_RETRY_DELAYS.length + 1
   let failure
-  for (let attempt = 1; attempt <= SHARD_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     let response
     try {
       response = await requestShard(cookie, shard, bookId, chapterUid, st, AbortSignal.timeout(20_000))
@@ -308,15 +315,21 @@ async function fetchShard(cookie, shard, bookId, chapterUid, st, verify = false)
         }
         if (unauthorized(status, errorResponse)) throw new Error('登录已过期，请重新扫码登录。')
         const content = chk(raw)
-        if (!empty && !errorResponse && content && (!optional || raw.length > 32)) return content
-        failure = empty ? '返回为空' : '校验失败'
+        if (!empty && !errorResponse && content && raw.length > 32) return content
+        const code = errorResponse?.errCode ?? errorResponse?.errcode
+        failure = Number.isInteger(code) ? `微信读书返回错误 ${code}` : empty ? '返回为空' : '校验失败'
       }
     }
 
-    if (attempt < SHARD_ATTEMPTS) await sleep(250 * 2 ** (attempt - 1))
+    if (attempt < attempts) {
+      const delay = Math.max(SHARD_RETRY_DELAYS[attempt - 1], retryAfterMs(response?.retryAfter))
+      if (delay > 120_000) throw new Error(`${label}暂不可用（${failure}），请稍后重试`)
+      if (delay >= 4000) onShardRetry?.({ shard, attempt: attempt + 1, attempts, delay })
+      await sleep(delay)
+    }
   }
   const reason = failure === '校验失败' ? failure : `获取失败（${failure}）`
-  throw new Error(`${label}${reason}，已尝试 ${SHARD_ATTEMPTS} 次`)
+  throw new Error(`${label}${reason}，已尝试 ${attempts} 次`)
 }
 
 export async function getBookInfo(cookie, bookId) {
@@ -353,7 +366,7 @@ export function normalizeBookInfo(data = {}, { chapterCount } = {}) {
   }
 }
 
-export async function getChapterContent(cookie, bookId, chapterUid, { bookInfo, verifyShards } = {}) {
+export async function getChapterContent(cookie, bookId, chapterUid, { bookInfo, verifyShards, onShardRetry } = {}) {
   const info = bookInfo || await getBookInfo(cookie, bookId)
   const format = info.format || ''
   if (!format) {
@@ -363,10 +376,10 @@ export async function getChapterContent(cookie, bookId, chapterUid, { bookInfo, 
   const uid = Number(chapterUid)
   if (format === 'epub' || format === 'pdf') {
     const [r0, r1, r2, r3] = await Promise.all([
-      fetchShard(cookie, 'e_0', bookId, uid, 0, verifyShards),
-      fetchShard(cookie, 'e_1', bookId, uid, 0, verifyShards),
-      fetchShard(cookie, 'e_2', bookId, uid, 1, verifyShards),
-      fetchShard(cookie, 'e_3', bookId, uid, 0, verifyShards),
+      fetchShard(cookie, 'e_0', bookId, uid, 0, verifyShards, onShardRetry),
+      fetchShard(cookie, 'e_1', bookId, uid, 0, verifyShards, onShardRetry),
+      fetchShard(cookie, 'e_2', bookId, uid, 1, verifyShards, onShardRetry),
+      fetchShard(cookie, 'e_3', bookId, uid, 0, verifyShards, onShardRetry),
     ])
     if (!(r0 && r1 && r3)) {
       throw new Error('Chapter shards failed checksum. Try re-login, or the chapter may be paid/trial-only.')

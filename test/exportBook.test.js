@@ -165,3 +165,190 @@ test('relative stylesheets without a usable, unambiguous CSS shard still fail', 
     }), /primary\.css.*相对资源/)
   }
 })
+
+test('a WeRead copyright page keeps its text and uses the combined CSS shard', async () => {
+  const style = '.copyright-basemap { margin: 0; }'
+  const result = await buildEpub({
+    bookId: 'copyright-fixture',
+    info: { title: '版权页回归' },
+    chapters: [{ title: '版权信息' }, { title: '正文' }],
+    readChapter: ({ title }) => ({
+      html: title === '版权信息' ? `<html><head><title/>
+        <link href="../Styles/stylesheets.css" rel="stylesheet"/>
+        <link href="../Styles/background_styles.css" rel="stylesheet"/>
+        <style>.newContentCR { margin: 1em; }</style>
+        </head><body class="copyright-basemap"><p class="newContentCR">出版信息</p></body></html>` :
+        `<html><head><link href="../Styles/stylesheets.css" rel="stylesheet"/>
+        <link href="../Styles/background_styles.css" rel="stylesheet"/></head><body>
+        <link href="../Styles/stylesheets.css" rel="stylesheet"/><meta name="wr-page-type" content="section"/>
+        <meta name="wr-page-type2" content="chapter"/><p>章节内容</p></body></html>`,
+      style,
+    }),
+  })
+  const files = zipContents(result.buffer)
+  const chapter = files.get('OEBPS/chapters/chap_0001.xhtml').toString()
+  assert.match(chapter, /<body class="copyright-basemap"><p class="newContentCR">出版信息<\/p><\/body>/)
+  assert.deepEqual(chapter.match(/<link\b[^>]+>/g), ['<link href="../styles/res_0001.css" rel="stylesheet" />'])
+  assert.equal(files.get('OEBPS/styles/res_0001.css').toString(), style)
+  assert.ok(inspectStyles(chapter).includes('.newContentCR { margin: 1em; }'))
+  const body = files.get('OEBPS/chapters/chap_0002.xhtml').toString()
+  assert.deepEqual(body.match(/<link\b[^>]+>/g), ['<link href="../styles/res_0001.css" rel="stylesheet" />'])
+  assert.doesNotMatch(body, /wr-page-type/)
+  assert.match(body, /<p>章节内容<\/p>/)
+})
+
+test('relative WeRead images use the legacy CDN and its same-file storage redirect', async (t) => {
+  const requested = []
+  let storageStatus = 200
+  let redirectPath = '/123456/Figure%201.png'
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input)
+    requested.push(url.origin + url.pathname)
+    assert.equal(init.headers.Cookie, undefined)
+    assert.equal(init.redirect, 'manual')
+    if (url.hostname === 'res.weread.qq.com') {
+      return new Response(null, {
+        status: 302, headers: { location: 'https://wrco-40036.sh.gfp.tencent-cloud.com' + redirectPath + '?sign=fixture' },
+      })
+    }
+    return new Response(storageStatus === 200 ? PNG : '', { status: storageStatus, headers: { 'content-type': 'image/png' } })
+  })
+  const options = {
+    bookId: '123456', info: { title: '相对图片测试' }, cookie: 'test-sentinel',
+    chapters: [{ title: '插图' }],
+    readChapter: () => ({ html: '<p><img src="../Images/Figure%201.png" alt="图"></p>' }),
+  }
+  const epub = await buildEpub(options)
+  assert.deepEqual(requested, [
+    'https://res.weread.qq.com/wrepub/web/123456/Figure%201.png',
+    'https://wrco-40036.sh.gfp.tencent-cloud.com/123456/Figure%201.png',
+  ])
+  assert.deepEqual(zipContents(epub.buffer).get('OEBPS/images/res_0001.png'), PNG)
+
+  storageStatus = 404
+  const missing = await buildEpub(options)
+  const chapter = zipContents(missing.buffer).get('OEBPS/chapters/chap_0001.xhtml').toString()
+  assert.match(chapter, /<span>〔原图缺失：图〕<\/span>/)
+  assert.ok(!chapter.includes('<img'))
+  assert.equal(missing.imageCount, 0)
+  assert.deepEqual(missing.warnings, ['微信读书源站缺失 1 处插图，已在原位置标记'])
+
+  redirectPath = '/another-book/Figure%201.png'
+  requested.length = 0
+  await assert.rejects(buildEpub(options), /不在微信读书 HTTPS 白名单/)
+  assert.equal(requested.length, 1)
+})
+
+test('EPUB re-reads a chapter with malformed markup before packaging', async () => {
+  let reads = 0
+  const options = {
+    bookId: 'markup-retry', info: { title: '测试' }, chapters: [{ title: '正文' }],
+    readChapter: () => ({ html: ++reads === 1 ? `<p bad"attr="">损坏</p>` : '<p>完整正文</p>' }),
+  }
+  const output = await buildEpub(options)
+  assert.equal(reads, 2)
+  assert.match(zipContents(output.buffer).get('OEBPS/chapters/chap_0001.xhtml').toString(), /<p>完整正文<\/p>/)
+  await assert.rejects(buildEpub({
+    ...options, readChapter: () => ({ html: `<p bad"attr="">损坏</p>` }),
+  }), /EPUB 校验失败/)
+})
+
+test('a cover with a UUID filename uses the bookshelf cover only if the original is missing', async (t) => {
+  const original = 'https://res.weread.qq.com/wrepub/web/123456/81dfe4e9-a3a2-46f7-ab0f-e4d59cad5322.png'
+  const cover = 'https://wfqqreader-123.image.myqcloud.com/shelf-cover.png'
+  const requested = []
+  let originalStatus = 404
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const url = String(input)
+    requested.push(url)
+    if (url === original && originalStatus === 404) return new Response(null, { status: 404 })
+    assert.ok(url === original || url === cover)
+    return new Response(PNG, { headers: { 'content-type': 'image/png' } })
+  })
+
+  const options = {
+    bookId: '123456',
+    info: { title: '封面回归', cover },
+    chapters: [{ title: '封面' }, { title: '正文' }],
+    readChapter: ({ title }) => title === '封面'
+      ? { html: '<img alt="封面" src="../Images/81dfe4e9-a3a2-46f7-ab0f-e4d59cad5322.png">' }
+      : { html: '<p>正文已导出</p>' },
+  }
+  const output = await buildEpub(options)
+  const files = zipContents(output.buffer)
+  assert.deepEqual(requested, [original, cover])
+  assert.deepEqual(files.get('OEBPS/images/res_0002.png'), PNG)
+  assert.match(files.get('OEBPS/chapters/chap_0001.xhtml').toString(), /src="\.\.\/images\/res_0002\.png"/)
+  assert.match(files.get('OEBPS/content.opf').toString(), /href="images\/res_0002\.png"[^>]+properties="cover-image"/)
+  assert.match(files.get('OEBPS/chapters/chap_0002.xhtml').toString(), /正文已导出/)
+  assert.deepEqual(output.warnings, ['原封面不可用，已使用微信读书书架封面'])
+
+  requested.length = 0
+  originalStatus = 200
+  assert.deepEqual((await buildEpub(options)).warnings, [])
+  assert.deepEqual(requested, [original])
+})
+
+test('an unavailable legacy CSS background does not prevent exporting a valid cover and body', async (t) => {
+  const assetBase = 'https://res.weread.qq.com/wrepub/web/123456/'
+  const cover = 'https://res.weread.qq.com/wrepub/CB_123456_sample.jpg'
+  const storageCover = 'https://wrco-40036.sh.gfp.tencent-cloud.com/CB_123456/cover.jpg?sign=fixture'
+  const requests = []
+  let coverRedirect = storageCover
+  const style = '.cover { background: url(../Images/missing.png) center no-repeat; background-image: url(../Images/valid.png); }'
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = String(input)
+    requests.push(url)
+    if (url === assetBase + 'missing.png') return new Response(null, { status: 404 })
+    if (url === cover) return new Response(null, { status: 302, headers: { location: coverRedirect } })
+    assert.ok(url === storageCover || url === assetBase + 'valid.png')
+    assert.equal(init.headers.Cookie, undefined)
+    return new Response(PNG, { headers: { 'content-type': 'image/png' } })
+  })
+  const options = {
+    bookId: '123456',
+    cookie: 'fixture-session',
+    info: { title: '封面样式回归' },
+    chapters: [{ title: '封面' }, { title: '正文' }],
+    readChapter: ({ title }) => ({
+      html: title === '封面' ? `<img src="${cover}" alt="封面">` : '<p>完整正文</p>',
+      style,
+    }),
+  }
+  const output = await buildEpub(options)
+  const files = zipContents(output.buffer)
+  const coverXml = files.get('OEBPS/chapters/chap_0001.xhtml').toString()
+  const bodyXml = files.get('OEBPS/chapters/chap_0002.xhtml').toString()
+  for (const chapter of [coverXml, bodyXml]) {
+    const css = inspectStyles(chapter)[0]
+    assert.match(css, /background: none center no-repeat/)
+    assert.match(css, /background-image: url\("\.\.\/images\/res_\d+\.png"\)/)
+    assert.doesNotMatch(css, /missing\.png/)
+  }
+  assert.match(coverXml, /<img src="\.\.\/images\/res_\d+\.png"/)
+  assert.match(bodyXml, /完整正文/)
+  assert.equal(output.imageCount, 2)
+  assert.ok(requests.includes(storageCover))
+  assert.equal(requests.filter((url) => url === assetBase + 'missing.png').length, 1)
+  assert.deepEqual(output.warnings, ['微信读书源站的部分 CSS 背景图已失效，已移除失效引用'])
+  coverRedirect = storageCover.replace('/CB_123456/', '/CB_654321/')
+  await assert.rejects(buildEpub(options), /不在微信读书 HTTPS 白名单/)
+  assert.ok(!requests.includes(coverRedirect))
+})
+
+test('stray XHTML body titles are repaired without removing SVG titles', () => {
+  const xhtml = wrapChapterXhtml({
+    title: '版权信息',
+    bodyHtml: '<body><title></title><title>版权说明</title><svg><title>示意图</title></svg></body>',
+  })
+  assert.match(xhtml, /<body><span>版权说明<\/span><svg [^>]+><title>示意图<\/title><\/svg><\/body>/)
+  assert.doesNotMatch(xhtml, /<title><\/title>/)
+})
+
+test('duplicate source anchors keep the first target and all chapter text', () => {
+  const chapter = wrapChapterXhtml({
+    title: '重复锚点',
+    bodyHtml: '<h1><span id="first">第1章</span><span id="first">化学</span></h1><a href="#first">返回</a>',
+  })
+  assert.match(chapter, /<h1><span id="first">第1章<\/span><span>化学<\/span><\/h1><a href="#first">返回<\/a>/)
+})

@@ -144,10 +144,14 @@ html, body {
   background: var(--panel);
   color: var(--muted);
 }
-.shelf { display: grid; gap: 8px; }
+.shelf {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
 .book-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: stretch;
 }
@@ -155,10 +159,11 @@ html, body {
   align-self: center;
   white-space: nowrap;
   min-width: 88px;
+  border-color: var(--line2);
 }
 .book {
   display: grid;
-  grid-template-columns: 48px 1fr auto;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
   gap: 12px;
   align-items: center;
   padding: 12px;
@@ -171,6 +176,7 @@ html, body {
   font: inherit;
   width: 100%;
 }
+.book > div:not(.cover) { overflow-wrap: anywhere; }
 .book img, .book .cover {
   width: 48px;
   height: 64px;
@@ -187,7 +193,13 @@ html, body {
   gap: 6px;
   align-items: center;
 }
-.head h2 { margin: 0; font-size: 15px; flex: 1 1 120px; }
+.head h2 {
+  margin: 0;
+  font-size: 15px;
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .batch, .toc {
   margin-top: 8px;
   padding: 10px;

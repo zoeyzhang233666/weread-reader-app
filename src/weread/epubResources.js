@@ -1,6 +1,10 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { SVG, XHTML, attribute, cssReferences, elements, hasStylesheetRules, inspectXml, isStylesheetLink, setAttribute } from './epubMarkup.js'
 
+const LEGACY_IMAGE_MISSING = 'LEGACY_IMAGE_MISSING'
+const RELATIVE_ASSET_UNAVAILABLE = 'RELATIVE_ASSET_UNAVAILABLE'
+const LEGACY_IMAGE_CDN = 'https://res.weread.qq.com/wrepub/web/'
+const LEGACY_STORAGE_HOST = /^wrco-\d+\.[a-z0-9-]+\.gfp\.tencent-cloud\.com$/i
 const MAX_ASSET_BYTES = 128 * 1024 * 1024
 const CONCURRENCY = 4
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504])
@@ -27,6 +31,44 @@ function approvedUrl(value) {
     }
   } catch {}
   return null
+}
+
+function legacyImageUrl(value, bookId) {
+  const match = /^\.\.\/images\/([^/?#]+)(#.*)?$/i.exec(value)
+  if (!match || !/^(?:\d+|(?:CB|UP)_[\w-]+)$/.test(bookId)) return ''
+  try {
+    const name = decodeURIComponent(match[1])
+    if (/[\x00-\x1f/\\]/.test(name) || !/\.(?:png|jpe?g|gif|webp|svg)$/i.test(name)) return ''
+    return LEGACY_IMAGE_CDN + bookId + '/' + encodeURIComponent(name) + (match[2] || '')
+  } catch {
+    return ''
+  }
+}
+
+function storageRedirect(url, storage) {
+  if (!storage) return null
+  try {
+    const target = new URL(url)
+    if (target.protocol !== 'https:' || target.username || target.password || target.port ||
+        !LEGACY_STORAGE_HOST.test(target.hostname)) return null
+    if (storage.path) return target.pathname === storage.path ? target : null
+    if (!target.pathname.startsWith(storage.directory)) return null
+    const name = decodeURIComponent(target.pathname.slice(storage.directory.length))
+    const extension = /\.([a-z]+)$/i.exec(name)?.[1].toLowerCase().replace('jpeg', 'jpg')
+    if (extension === storage.extension && !/[\/\\\x00-\x1f?#]/.test(name)) return target
+  } catch {}
+  return null
+}
+
+function imageStorageLocation(url) {
+  const source = approvedUrl(url)
+  if (source?.hostname !== 'res.weread.qq.com') return null
+  if (source.pathname.startsWith('/wrepub/web/')) {
+    return { path: source.pathname.slice('/wrepub/web'.length) }
+  }
+  const converted = /^\/wrepub\/((?:CB|UP)_\d+)_[\w-]+\.(png|jpe?g|gif|webp|svg)$/i.exec(source.pathname)
+  if (!converted) return null
+  return { directory: `/${converted[1]}/`, extension: converted[2].toLowerCase().replace('jpeg', 'jpg') }
 }
 
 function sourceLabel(value) {
@@ -58,8 +100,9 @@ async function fetchAsset(url, cookie, kind) {
 }
 
 async function fetchRemoteAsset(url, cookie, kind) {
+  const storage = kind === 'image' ? imageStorageLocation(url) : null
   for (let redirects = 0; redirects <= 4; redirects++) {
-    const target = approvedUrl(url)
+    const target = approvedUrl(url) || storageRedirect(url, storage)
     if (!target) throw new Error('资源地址不在微信读书 HTTPS 白名单中')
     const headers = { Referer: 'https://weread.qq.com/' }
     if (cookie && target.hostname === 'weread.qq.com') headers.Cookie = cookie
@@ -71,7 +114,9 @@ async function fetchRemoteAsset(url, cookie, kind) {
     }
     if (!response.ok || !response.body) {
       await response.body?.cancel()
-      const error = new Error('HTTP ' + response.status)
+      const imageMissing = storage && response.status === 404
+      const error = new Error(imageMissing ? '微信读书图片服务返回 HTTP 404（原图不存在）' : 'HTTP ' + response.status)
+      if (imageMissing) error.code = LEGACY_IMAGE_MISSING
       error.status = response.status
       throw error
     }
@@ -148,7 +193,7 @@ function webUrl(value, base) {
   return value
 }
 
-export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) {
+export function createResources({ bookId = '', cookie = '', coverUrl = '', readAsset } = {}) {
   const load = limitedReader(readAsset || ((url, kind) => fetchAsset(url, cookie, kind)))
   const pending = new Map()
   const packedStyles = new Map()
@@ -156,13 +201,14 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
   const warnings = new Set()
   let sequence = 0
   let coverPath = ''
+  let missingImageCount = 0
 
   async function localize(value, kind, { base, cover, ancestors = new Set() } = {}) {
     const original = value.trim()
     if (!original) throw new Error('资源地址为空')
     if (original.startsWith('#')) return original
-    const isCover = cover && isRelative(original) && /(?:cover|frontcover)/i.test(sourceLabel(original))
-    const source = isCover && coverUrl ? webUrl(coverUrl) : webUrl(original, base)
+    const legacy = !readAsset && !base && kind === 'image' ? legacyImageUrl(original, bookId) : ''
+    const source = legacy || webUrl(original, base)
     let url = source
     let fragment = ''
     if (!/^data:/i.test(source)) {
@@ -178,7 +224,11 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
       const number = ++sequence
       pending.set(key, (async () => {
         try {
-          if (!readAsset && isRelative(url)) throw new Error('上游未提供原书的相对资源')
+          if (!readAsset && isRelative(url)) {
+            const error = new Error('上游未提供原书的相对资源')
+            error.code = RELATIVE_ASSET_UNAVAILABLE
+            throw error
+          }
           const file = await load(url, kind)
           const { mimeType, folder, extension } = normalizedAsset(file, kind)
           const href = `${folder}/res_${String(number).padStart(4, '0')}.${extension}`
@@ -190,13 +240,31 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
           assets.push({ href, mimeType, data })
           return href
         } catch (error) {
-          throw new Error(`资源「${sourceLabel(original)}」: ${error.message}`)
+          throw new Error(`资源「${sourceLabel(original)}」: ${error.message}`, { cause: error })
         }
       })())
     }
     const href = await pending.get(key)
     if (cover && kind === 'image' && !coverPath) coverPath = href
     return '../' + href + fragment
+  }
+
+  async function localizeImage(src, cover) {
+    try {
+      return await localize(src, 'image', { cover })
+    } catch (error) {
+      const missing = error.cause?.status === 404 || error.cause?.code === RELATIVE_ASSET_UNAVAILABLE
+      const fallback = cover && coverUrl && approvedUrl(webUrl(coverUrl))
+      if (!missing || !fallback || fallback.href === webUrl(src)) throw error
+      try {
+        const href = await localize(fallback.href, 'image', { cover: true })
+        warnings.add('原封面不可用，已使用微信读书书架封面')
+        return href
+      } catch (fallbackError) {
+        if (fallbackError.cause?.status === 404) throw error
+        throw fallbackError
+      }
+    }
   }
 
   async function rewriteCss(css, { context, base, ancestors } = {}) {
@@ -215,6 +283,11 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
       try {
         ref.local = await localize(ref.value, ref.kind, { base, ancestors })
       } catch (error) {
+        if (ref.background && error.cause?.code === LEGACY_IMAGE_MISSING) {
+          warnings.add('微信读书源站的部分 CSS 背景图已失效，已移除失效引用')
+          ref.local = 'none'
+          return
+        }
         if (!ref.optional || base || !isRelative(ref.value)) throw error
         warnings.add('上游未提供的列表项目符号已改用阅读器默认样式')
         ref.local = 'none'
@@ -233,7 +306,6 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
   }
 
   async function rewriteNode(node, isCover) {
-    const cover = isCover && node.tagName === 'img'
     if (node.tagName === 'style') {
       for (const child of node.childNodes) {
         if (child.nodeName === '#text') child.value = await rewriteCss(child.value)
@@ -248,7 +320,7 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
 
     if (node.namespaceURI === SVG) {
       for (const attr of node.attrs.filter(({ name }) => name === 'href')) {
-        attr.value = await localize(attr.value, 'image')
+        attr.value = await localizeImage(attr.value, isCover && node.tagName === 'image')
       }
       return
     }
@@ -263,10 +335,19 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
       }
       if (src) {
         try {
-          setAttribute(node, 'src', await localize(src, 'image', { cover }))
+          setAttribute(node, 'src', await localizeImage(src, isCover && !footnote))
         } catch (error) {
-          if (!footnote || !isRelative(src)) throw error
-          replaceFootnote(node, alt)
+          if (footnote && isRelative(src)) {
+            replaceFootnote(node, alt)
+            return
+          }
+          const hasAlternative = attribute(node, 'srcset') || attribute(node, 'data-srcset') || node.parentNode?.tagName === 'picture'
+          if (hasAlternative || error.cause?.code !== LEGACY_IMAGE_MISSING) throw error
+          node.tagName = node.nodeName = 'span'
+          node.attrs = node.attrs.filter(({ name }) => ['id', 'xml:id', 'lang', 'xml:lang', 'dir'].includes(name))
+          const label = alt || sourceLabel(src)
+          node.childNodes = [{ nodeName: '#text', value: `〔原图缺失：${label}〕` }]
+          missingImageCount++
           return
         }
       }
@@ -299,16 +380,38 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
         links.set(node, href)
       }
     }
-    // Weread serves the stylesheet separately from the XHTML. Reattach it to the
-    // original link only when there is one unambiguous relative sheet to replace.
-    if (new Set(links.values()).size !== 1 || !hasStylesheetRules(chapter.style)) return new Set()
+    let combinedLink
+    const distinct = new Set(links.values())
+    if (distinct.size === 2) {
+      const relativeLinks = [...links.keys()]
+      const index = styleNodes.indexOf(relativeLinks[0])
+      const mainHref = [...distinct].find((href) => /(?:^|\/)stylesheets\.css$/i.test(href))
+      const backgroundHref = mainHref?.replace(/stylesheets\.css$/i, 'background_styles.css')
+      // WeRead links its generated background sheet separately, while the CSS
+      // shard already contains it together with the main sheet.
+      if (distinct.has(backgroundHref) && chapter.stylesheets.includes(relativeLinks[0]) &&
+          relativeLinks.every((node, offset) =>
+            styleNodes[index + offset] === node &&
+            attribute(node, 'media') === attribute(relativeLinks[0], 'media'))) {
+        combinedLink = relativeLinks.find((node) => links.get(node) === mainHref)
+      }
+    }
+    if ((!combinedLink && distinct.size !== 1) || !hasStylesheetRules(chapter.style)) return new Set()
     const css = await rewriteCss(chapter.style)
     if (!packedStyles.has(css)) {
       const href = `styles/res_${String(++sequence).padStart(4, '0')}.css`
       assets.push({ href, mimeType: 'text/css', data: Buffer.from(css) })
       packedStyles.set(css, '../' + href)
     }
-    for (const node of links.keys()) setAttribute(node, 'href', packedStyles.get(css))
+    for (const node of links.keys()) {
+      if (combinedLink && node !== combinedLink) {
+        const headIndex = chapter.stylesheets.indexOf(node)
+        if (headIndex >= 0) chapter.stylesheets.splice(headIndex, 1)
+        else node.parentNode.childNodes = node.parentNode.childNodes.filter((child) => child !== node)
+      } else {
+        setAttribute(node, 'href', packedStyles.get(css))
+      }
+    }
     chapter.style = ''
     return new Set(links.keys())
   }
@@ -324,6 +427,7 @@ export function createResources({ cookie = '', coverUrl = '', readAsset } = {}) 
     assets,
     warnings,
     get coverPath() { return coverPath },
+    get missingImageCount() { return missingImageCount },
     async rewrite(chapter, cover) {
       const nodes = [...elements(chapter.body)]
       const inlineStyles = nodes.filter((node) => node.tagName === 'style' || isStylesheetLink(node))

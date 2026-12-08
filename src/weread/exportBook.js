@@ -18,8 +18,6 @@ import { buildEpub } from './epubBook.js'
 import { inspectXml, parseChapter, renderChapter } from './epubMarkup.js'
 import * as weread from './client.js'
 
-const MAX_CHAPTERS = 800
-
 function safeFileBase(title, bookId) {
   const raw = String(title || bookId || 'book')
     .toWellFormed()
@@ -100,7 +98,7 @@ async function verifyWithEpubCheck(buffer) {
  *   filename: string, chapterCount: number, imageCount?: number, note: string
  * }>}
  */
-export async function exportBookFile(cookie, bookId, { onProgress, maxChapters = MAX_CHAPTERS } = {}) {
+export async function exportBookFile(cookie, bookId, { onProgress, maxChapters = Infinity } = {}) {
   const id = String(bookId || '').trim()
   if (!id) throw new Error('需要 bookId')
 
@@ -128,8 +126,18 @@ export async function exportBookFile(cookie, bookId, { onProgress, maxChapters =
   } else if (shelfFormat === 'epub' || shelfFormat === 'pdf') {
     exported = await buildEpub({
       cookie, bookId: id, info, chapters, onProgress,
-      async readChapter(chapter) {
-        const content = await weread.getChapterContent(cookie, id, chapter.chapterUid, { bookInfo: upstreamInfo, verifyShards: true })
+      async readChapter(chapter, position) {
+        const content = await weread.getChapterContent(cookie, id, chapter.chapterUid, {
+          bookInfo: upstreamInfo,
+          verifyShards: true,
+          onShardRetry({ shard, attempt, attempts, delay }) {
+            onProgress?.({
+              stage: 'chapters',
+              title: chapter.title,
+              message: `第 ${position}/${chapters.length} 章的分片 ${shard} 暂不可用，${Math.ceil(delay / 1000)} 秒后进行第 ${attempt}/${attempts} 次尝试…`,
+            })
+          },
+        })
         await sleep(40)
         return content
       },

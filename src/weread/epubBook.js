@@ -101,23 +101,36 @@ function verifyDocuments(chapters, assets, nav, opf) {
   }
 }
 
+async function readValidChapterMarkup(readChapter, source, title, position) {
+  for (let attempt = 0; ; attempt++) {
+    const content = await readChapter(source, position)
+    try {
+      if (!content?.html?.trim()) throw new Error('上游返回了空的章节 XHTML')
+      const markup = parseChapter(content.html, content.style)
+      if (!markup.body.childNodes.some((node) => node.tagName || (node.nodeName === '#text' && node.value.trim()))) {
+        throw new Error('解析后的正文为空')
+      }
+      inspectXml(renderChapter(markup, title), title)
+      return markup
+    } catch (error) {
+      // Shards can pass individual checksums yet still yield malformed chapter markup.
+      if (attempt === 1) throw error
+    }
+  }
+}
+
 export async function buildEpub({
   bookId, info, chapters, readChapter, readAsset, cookie, onProgress,
 }) {
   const chapterFiles = []
-  const resources = createResources({ cookie, coverUrl: info.cover, readAsset })
+  const resources = createResources({ bookId, cookie, coverUrl: info.cover, readAsset })
   const total = chapters.length
   for (let index = 0; index < total; index++) {
     const source = chapters[index]
     const position = index + 1
     const title = source.title || '章节 ' + position
     try {
-      const content = await readChapter(source)
-      if (!content?.html?.trim()) throw new Error('上游返回了空的章节 XHTML')
-      const markup = parseChapter(content.html, content.style)
-      if (!markup.body.childNodes.some((node) => node.tagName || (node.nodeName === '#text' && node.value.trim()))) {
-        throw new Error('解析后的正文为空')
-      }
+      const markup = await readValidChapterMarkup(readChapter, source, title, position)
       const cover = index === 0 && (/封面|^cover$/i.test(title) ||
         [...elements(markup.body)].some((node) => /\bfrontcover\b/i.test(attribute(node, 'class'))))
       await resources.rewrite(markup, cover)
@@ -183,6 +196,9 @@ ${toc(chapterFiles)}
     buffer,
     chapterCount: chapterFiles.length,
     imageCount: assets.filter(({ mimeType }) => mimeType.startsWith('image/')).length,
-    warnings: [...resources.warnings],
+    warnings: [
+      ...resources.warnings,
+      ...(resources.missingImageCount ? [`微信读书源站缺失 ${resources.missingImageCount} 处插图，已在原位置标记`] : []),
+    ],
   }
 }

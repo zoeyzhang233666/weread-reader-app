@@ -103,7 +103,7 @@ tunnel_6b052c37078c8191afe660304703dd84
 1. 本机 `tools/list` 已确认有新工具  
 2. 隧道在 MCP 起来之后再开  
 3. Connectors 里 **删除** 旧连接器 → **重新添加** Tunnel  
-4. **全新对话**，先调 `weread_server_info`（应见 `0.2.2-images`）
+4. **全新对话**，先调 `weread_server_info`（应见 `0.2.8-epub-delivery`）
 
 更细： [docs/chatgpt-tunnel.md](./docs/chatgpt-tunnel.md)
 
@@ -241,8 +241,8 @@ stdio 进程会读本机 `~/.weread-reader/`。若未登录：
 
 | 平台 | 文件（Release 或本地 `dist/`） |
 |------|------|
-| Mac M 芯片 | `WereadReader-0.2.7-mac-arm64.dmg` / `.zip` |
-| Windows x64 | `WereadReader-0.2.7-win-x64.zip` → `WereadReader.bat` |
+| Mac M 芯片 | `WereadReader-0.2.8-mac-arm64.dmg` / `.zip` |
+| Windows x64 | `WereadReader-0.2.8-win-x64.zip` → `WereadReader.bat` |
 
 ```sh
 cd /Users/edy/weread-reader-app
