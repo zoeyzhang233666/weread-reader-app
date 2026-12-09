@@ -1,4 +1,4 @@
-import { basename, dirname, join } from 'node:path/posix'
+import { basename, dirname, join, normalize } from 'node:path/posix'
 import { buildZip } from '../zip.js'
 import { XHTML, attribute, elements, inspectXml, parseChapter, renderChapter, xmlEscape } from './epubMarkup.js'
 import { createResources, parseSrcset } from './epubResources.js'
@@ -38,8 +38,16 @@ function anchorIds(root) {
 
 function resolveChapterLinks(chapters) {
   const byAnchor = new Map()
+  const bySourceFile = new Map()
+  const normalizedPath = (path) => normalize(path).replace(/^\/+/, '')
+  const sourcePath = (path) => normalizedPath(decodeURIComponent(path.split('?', 1)[0]))
   for (const chapter of chapters) {
     chapter.ids = anchorIds(chapter.markup.body)
+    chapter.sourceFiles = (chapter.sourceFiles || []).map(sourcePath)
+    for (const file of chapter.sourceFiles) {
+      if (!bySourceFile.has(file)) bySourceFile.set(file, new Set())
+      bySourceFile.get(file).add(chapter)
+    }
     for (const id of chapter.ids) {
       if (!byAnchor.has(id)) byAnchor.set(id, [])
       byAnchor.get(id).push(chapter)
@@ -58,13 +66,23 @@ function resolveChapterLinks(chapters) {
       }
       if (url === '#') continue
       const [path, hash] = url.split(/#(.*)/s, 2)
-      const target = chapters.find((other) => basename(other.href) === basename(path))
       const id = hash ? decodeURIComponent(hash) : ''
-      if (path && target && (!id || target.ids.has(id))) {
-        href.value = basename(target.href) + (id ? '#' + encodeURIComponent(id) : '')
-      } else if (!path && chapter.ids.has(id)) {
+      const decodedPath = decodeURIComponent(path.split('?', 1)[0])
+      // WeRead can combine several original XHTML files into one chapter. Keep
+      // every alias so repeated B1/BT1 anchors resolve inside the correct file.
+      const paths = decodedPath.startsWith('/') ? [normalizedPath(decodedPath)] :
+        chapter.sourceFiles.map((file) => normalizedPath(join(dirname(file), decodedPath)))
+      let sourceTargets = new Set(paths.flatMap((file) => [...(bySourceFile.get(file) || [])]))
+      if (!sourceTargets.size && path) sourceTargets = bySourceFile.get(normalizedPath(decodedPath)) || new Set()
+      const candidates = [...sourceTargets].filter((other) => !id || other.ids.has(id))
+      const target = path && (sourceTargets.size ?
+        (candidates.length === 1 ? candidates[0] : null) :
+        chapters.find((other) => basename(other.href) === basename(decodedPath)))
+      if (!path && chapter.ids.has(id)) {
         href.value = '#' + encodeURIComponent(id)
-      } else if (id && byAnchor.get(id)?.length === 1) {
+      } else if (path && target && (!id || target.ids.has(id))) {
+        href.value = basename(target.href) + (id ? '#' + encodeURIComponent(id) : '')
+      } else if (!sourceTargets.size && id && byAnchor.get(id)?.length === 1) {
         href.value = basename(byAnchor.get(id)[0].href) + '#' + encodeURIComponent(id)
       } else {
         throw new Error(`章节「${chapter.title}」中的书内链接无法解析：${url.split('?', 1)[0].slice(0, 100)}`)
@@ -137,6 +155,7 @@ export async function buildEpub({
       chapterFiles.push({
         href: `chapters/chap_${String(position).padStart(4, '0')}.xhtml`,
         id: 'chap' + position, title, markup, level: source.level,
+        sourceFiles: source.files,
       })
     } catch (error) {
       throw new Error(`导出第 ${position}/${total} 章「${title}」失败：${error.message}`)

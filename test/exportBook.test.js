@@ -5,6 +5,7 @@ import { inflateRawSync } from 'node:zlib'
 import { SaxesParser } from '../src/vendor/epub-parsers.js'
 import { buildEpub } from '../src/weread/epubBook.js'
 import { wrapChapterXhtml } from '../src/weread/exportBook.js'
+import { getChapters } from '../src/weread/client.js'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=', 'base64')
 
@@ -42,6 +43,60 @@ function zipContents(buffer) {
   }
   return files
 }
+
+test('original chapter files disambiguate repeated bibliography anchors and merged XHTML aliases', async (t) => {
+  const rows = [
+    { chapterUid: 6, title: '1.1 天然产物及其分类', files: ['Text/chapter_03_0001.xhtml'] },
+    { chapterUid: 9, title: '参考文献', files: ['Text/chapter_03_0004.xhtml'] },
+    { chapterUid: 10, title: '第2章', files: ['Text/chapter_04.xhtml', 'Text/chapter_04_0001.xhtml'] },
+    { chapterUid: 14, title: '参考文献', files: ['Text/chapter_04_0005.xhtml'] },
+  ]
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ bookId: 'fixture', updated: rows }] }))
+  const chapters = await getChapters('test-session', 'fixture')
+  const html = [
+    '<a href="../Text/chapter_03_0004.xhtml#B1" id="BT1">[1]</a>',
+    '<a href="chapter_03_0001.xhtml#BT1" id="B1">第一章文献</a>',
+    '<a href="../Text/chapter_04_0005.xhtml#B1" id="BT1">[1]</a>' +
+      '<a href="../Text/chapter_03_0004.xhtml#B1">跨章引用</a>' +
+      '<a href="../Text/chapter_04_0005.xhtml">本章文献</a>',
+    '<a href="../Text/chapter_04_0001.xhtml#BT1" id="B1">第二章文献</a>',
+  ]
+  const output = await buildEpub({
+    bookId: 'fixture', info: { title: '链接回归' }, chapters,
+    readChapter: ({ chapterUid }) => ({ html: html[rows.findIndex((row) => row.chapterUid === chapterUid)] }),
+  })
+  const files = zipContents(output.buffer)
+  const body = (index) => files.get(`OEBPS/chapters/chap_000${index}.xhtml`).toString()
+  assert.match(body(1), /href="chap_0002.xhtml#B1"/)
+  assert.match(body(2), /href="chap_0001.xhtml#BT1"/)
+  assert.match(body(3), /href="chap_0004.xhtml#B1"/)
+  assert.match(body(3), /href="chap_0002.xhtml#B1"/)
+  assert.match(body(3), /href="chap_0004.xhtml"/)
+  assert.match(body(4), /href="chap_0003.xhtml#BT1"/)
+})
+
+test('source directories and encoded filenames keep identical basenames distinct', async () => {
+  const chapters = [
+    { files: ['Text/main.xhtml'], html: '<a href="../Appendix/ref%20%25.xhtml?source=book#B1">引用</a>' },
+    { files: ['Text/ref%20%25.xhtml'], html: '<p id="B1">正文文献</p>' },
+    { files: ['Appendix/ref%20%25.xhtml'], html: '<p id="B1">附录文献</p>' },
+  ]
+  const output = await buildEpub({
+    bookId: 'fixture', info: {}, chapters, readChapter: ({ html }) => ({ html }),
+  })
+  assert.match(zipContents(output.buffer).get('OEBPS/chapters/chap_0001.xhtml').toString(), /href="chap_0003.xhtml#B1"/)
+})
+
+test('a known source file with a missing anchor never jumps to an unrelated chapter', async () => {
+  const chapters = [
+    { files: ['Text/main.xhtml'], html: '<a href="refs.xhtml#B1">引用</a>' },
+    { files: ['Text/refs.xhtml'], html: '<p id="B2">本章文献</p>' },
+    { files: ['Text/other.xhtml'], html: '<p id="B1">其他文献</p>' },
+  ]
+  await assert.rejects(buildEpub({
+    bookId: 'fixture', info: {}, chapters, readChapter: ({ html }) => ({ html }),
+  }), /书内链接无法解析/)
+})
 
 test('CSS heading comments and XML delimiters round-trip through a strict XML parser', () => {
   const fixture = readFileSync(new URL('./fixtures/weread_style_fragment.css', import.meta.url), 'utf8')

@@ -258,6 +258,7 @@ export async function getChapters(cookie, bookId) {
     chapterIdx: chapter.chapterIdx ?? index,
     title: chapter.title ?? `Chapter ${index + 1}`,
     level: chapter.level ?? 1,
+    files: Array.isArray(chapter.files) ? chapter.files.filter((file) => typeof file === 'string') : [],
   }))
 }
 
