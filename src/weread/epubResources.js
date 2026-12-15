@@ -9,7 +9,10 @@ const MAX_ASSET_BYTES = 128 * 1024 * 1024
 const CONCURRENCY = 4
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504])
 const PUBLICATION_CDN = /(?:^|\.)(?:weread\.qq\.com|qqreader\.com)$|^wfqqreader[-\w]*\.(?:image\.myqcloud\.com|gtimg\.com)$|\.image\.myqcloud\.com$/i
-const IMAGE_TAGS = new Set(['img', 'image', 'feImage', 'use', 'source', 'video', 'audio', 'track', 'embed', 'object', 'iframe'])
+const IMAGE_TAGS = new Set(['img', 'image', 'feImage', 'use', 'source', 'track'])
+const EMBED_TAGS = new Set(['object', 'embed', 'iframe', 'audio', 'video'])
+const BLOCK_TAGS = new Set('address article aside blockquote div figure h1 h2 h3 h4 h5 h6 ol p pre section table ul'.split(' '))
+const EMBED_ATTRIBUTES = new Set('id xml:id class style lang xml:lang dir title role aria-label epub:type'.split(' '))
 
 const FORMATS = {
   'image/png': ['images', 'png', (b) => b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) && b.includes(Buffer.from('IEND'))],
@@ -199,6 +202,7 @@ export function createResources({ bookId = '', cookie = '', coverUrl = '', readA
   const packedStyles = new Map()
   const assets = []
   const warnings = new Set()
+  const embeddedImages = new WeakSet()
   let sequence = 0
   let coverPath = ''
   let missingImageCount = 0
@@ -305,6 +309,43 @@ export function createResources({ bookId = '', cookie = '', coverUrl = '', readA
     return result + css.slice(cursor)
   }
 
+  function markUnavailable(node, label) {
+    node.tagName = node.nodeName = 'span'
+    node.attrs = node.attrs.filter(({ name }) => EMBED_ATTRIBUTES.has(name))
+    node.childNodes = [{ nodeName: '#text', value: '〔无法离线显示：' + label + '〕' }]
+    warnings.add('部分嵌入内容无法离线显示，已在原位置标记')
+  }
+
+  function normalizeEmbed(node) {
+    const tag = node.tagName
+    const src = attribute(node, tag === 'object' ? 'data' : 'src').trim()
+    const label = attribute(node, 'alt') || attribute(node, 'aria-label') || attribute(node, 'title')
+    // Some books wrap footnote links in a sourceless object. Keep the actual
+    // children so their anchors, styles and images go through the usual passes.
+    const children = node.childNodes.filter((child) =>
+      !['param', 'source', 'track', 'script', 'template'].includes(child.tagName))
+    const text = children.filter((child) => child.nodeName === '#text').map((child) => child.value).join('').trim()
+    const hasElements = children.some((child) => child.tagName)
+    const image = (tag === 'object' || tag === 'embed') && src && !src.startsWith('#') &&
+      (/^image\//i.test(attribute(node, 'type')) || /^data:image\//i.test(src) || /\.(?:png|jpe?g|gif|webp|svg)(?:[?#]|$)/i.test(src))
+    node.attrs = node.attrs.filter(({ name }) => EMBED_ATTRIBUTES.has(name))
+    if (image && !hasElements) {
+      node.tagName = node.nodeName = 'img'
+      node.childNodes = []
+      setAttribute(node, 'src', src)
+      setAttribute(node, 'alt', text || label)
+      embeddedImages.add(node)
+      return
+    }
+    if (hasElements || text) {
+      node.tagName = node.nodeName = children.some((child) => BLOCK_TAGS.has(child.tagName)) ? 'div' : 'span'
+      node.childNodes = children
+      if (src || tag !== 'object') warnings.add('部分嵌入内容已使用原书提供的备用图文')
+    } else {
+      markUnavailable(node, label || tag)
+    }
+  }
+
   async function rewriteNode(node, isCover) {
     if (node.tagName === 'style') {
       for (const child of node.childNodes) {
@@ -339,6 +380,10 @@ export function createResources({ bookId = '', cookie = '', coverUrl = '', readA
         } catch (error) {
           if (footnote && isRelative(src)) {
             replaceFootnote(node, alt)
+            return
+          }
+          if (embeddedImages.has(node)) {
+            markUnavailable(node, alt || '嵌入图片')
             return
           }
           const hasAlternative = attribute(node, 'srcset') || attribute(node, 'data-srcset') || node.parentNode?.tagName === 'picture'
@@ -429,7 +474,11 @@ export function createResources({ bookId = '', cookie = '', coverUrl = '', readA
     get coverPath() { return coverPath },
     get missingImageCount() { return missingImageCount },
     async rewrite(chapter, cover) {
-      const nodes = [...elements(chapter.body)]
+      const nodes = []
+      for (const node of elements(chapter.body)) {
+        if (node.namespaceURI === XHTML && EMBED_TAGS.has(node.tagName)) normalizeEmbed(node)
+        nodes.push(node)
+      }
       const inlineStyles = nodes.filter((node) => node.tagName === 'style' || isStylesheetLink(node))
       const styles = [...chapter.stylesheets, ...inlineStyles]
       const reattached = await attachStyleShard(chapter, styles)

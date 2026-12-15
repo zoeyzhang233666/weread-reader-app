@@ -75,6 +75,91 @@ test('original chapter files disambiguate repeated bibliography anchors and merg
   assert.match(body(4), /href="chap_0003.xhtml#BT1"/)
 })
 
+test('a sourceless object keeps its footnote and the return link between chapters', async () => {
+  const chapters = [
+    { files: ['Text/chapter.xhtml'], html: `<p>正文<object id="wrapper" class="note">
+      <sup><a href="../Text/note.xhtml#note1" id="ref1">[注]</a></sup>
+    </object>。</p>` },
+    { files: ['Text/note.xhtml'], html: '<p><a href="../Text/chapter.xhtml#ref1" id="note1">[注]</a>注释</p>' },
+  ]
+  const output = await buildEpub({
+    bookId: 'fixture', info: {}, chapters, readChapter: ({ html }) => ({ html }),
+  })
+  const files = zipContents(output.buffer)
+  const body = files.get('OEBPS/chapters/chap_0001.xhtml').toString()
+  const notes = files.get('OEBPS/chapters/chap_0002.xhtml').toString()
+  assert.match(body, /正文<span id="wrapper" class="note">\s*<sup><a href="chap_0002.xhtml#note1" id="ref1">\[注\]<\/a><\/sup>\s*<\/span>。/)
+  assert.match(notes, /href="chap_0001.xhtml#ref1" id="note1"/)
+  assert.deepEqual(output.warnings, [])
+})
+
+test('nested object fallback keeps local images and drops plugin parameters and active sources', async () => {
+  const calls = []
+  const html = `<object data="https://example.org/plugin" class="diagram" onclick="run()">
+    <param name="movie" value="external.swf">
+    <div>图例<object type="image/png" data="figure.png" title="示意图"></object></div>
+    <embed src="figure.png" alt="图例">
+  </object>`
+  const output = await buildEpub({
+    bookId: 'fixture', info: {}, chapters: [{}], readChapter: () => ({ html }),
+    readAsset(url) { calls.push(url); return { data: PNG } },
+  })
+  const files = zipContents(output.buffer)
+  const body = files.get('OEBPS/chapters/chap_0001.xhtml').toString()
+  assert.deepEqual(calls, ['figure.png'])
+  assert.equal(output.imageCount, 1)
+  assert.match(body, /<div class="diagram">/)
+  assert.match(body, /图例<img [^>]*alt="示意图"/)
+  assert.equal(body.match(/src="\.\.\/images\/res_0001.png"/g)?.length, 2)
+  assert.doesNotMatch(body, /<object|<param|<embed|example.org|external.swf|onclick/)
+  assert.match(output.warnings.join(' '), /备用图文/)
+})
+
+test('self-closing XHTML embeds keep following paragraphs outside the fallback', async () => {
+  const html = `<html><head><title/></head><body>
+    <p>前<object data="figure.png" />后</p><iframe title="播放器"/>
+    <p>下一段<object data="figure.png">图例</object></p>
+    <svg><title/></svg></body></html>`
+  const output = await buildEpub({
+    bookId: 'fixture', info: {}, chapters: [{}], readChapter: () => ({ html }),
+    readAsset() { return { data: PNG } },
+  })
+  const body = zipContents(output.buffer).get('OEBPS/chapters/chap_0001.xhtml').toString()
+  assert.match(body, /<p>前<img src="\.\.\/images\/res_0001.png" alt="" \/>后<\/p>/)
+  assert.match(body, /播放器〕<\/span>\s*<p>下一段<img [^>]*alt="图例"/)
+  assert.match(body, /<svg [^>]+><title><\/title><\/svg>/)
+  assert.equal(output.imageCount, 1)
+})
+
+test('untrusted image embeds preserve their description without contacting the host', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network request') })
+  const html = '<object data="https://example.org/image.png" id="fig">流程图</object>'
+  const output = await buildEpub({
+    bookId: 'fixture', info: {}, chapters: [{}], readChapter: () => ({ html }),
+  })
+  const body = zipContents(output.buffer).get('OEBPS/chapters/chap_0001.xhtml').toString()
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.match(body, /id="fig">〔无法离线显示：流程图〕/)
+  assert.doesNotMatch(body, /example.org|<object|<img/)
+  assert.match(output.warnings.join(' '), /原位置标记/)
+})
+
+test('unavailable media is marked in place without fetching remote players or tracks', async () => {
+  const html = `<p>前文<iframe src="https://example.org/player" title="演示"></iframe>后文</p>
+    <audio src="music.mp3"><source src="music.ogg"><track src="lyrics.vtt">歌词</audio>
+    <video><source src="clip.mp4"></video><object data="doc.pdf" id="appendix"></object>`
+  const output = await buildEpub({
+    bookId: 'fixture', info: {}, chapters: [{}], readChapter: () => ({ html }),
+    readAsset() { assert.fail('unexpected network request') },
+  })
+  const body = zipContents(output.buffer).get('OEBPS/chapters/chap_0001.xhtml').toString()
+  assert.match(body, /前文.*无法离线显示：演示.*后文/)
+  assert.match(body, /歌词/)
+  assert.match(body, /id="appendix">〔无法离线显示：object〕/)
+  assert.doesNotMatch(body, /<(?:object|source|track|audio|video|iframe)|example.org|src=/)
+  assert.match(output.warnings.join(' '), /原位置标记/)
+})
+
 test('source directories and encoded filenames keep identical basenames distinct', async () => {
   const chapters = [
     { files: ['Text/main.xhtml'], html: '<a href="../Appendix/ref%20%25.xhtml?source=book#B1">引用</a>' },

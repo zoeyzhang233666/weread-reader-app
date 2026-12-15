@@ -48,20 +48,32 @@ export function isStylesheetLink(node) {
   return node.tagName === 'link' && attribute(node, 'rel').toLowerCase().split(/\s+/).includes('stylesheet')
 }
 
-const SELF_CLOSING_TITLE = /<title(?=[\s/])[^<>]*\/\s*>/i
+const SELF_CLOSING = /<(title|object|audio|video|iframe)(?=[\s/])[^<>]*\/\s*>/i
 
-function parsePublicationHtml(source) {
-  if (!SELF_CLOSING_TITLE.test(source)) return parseHtml(source)
-  const document = parseHtml(source, { sourceCodeLocationInfo: true })
-  for (const node of elements(document)) {
-    const tag = node.sourceCodeLocation?.startTag
-    if (node.tagName === 'title' && node.namespaceURI === XHTML && tag &&
-        SELF_CLOSING_TITLE.test(source.slice(tag.startOffset, tag.endOffset))) {
-      // In HTML mode, an XHTML <title/> can otherwise consume the rest of the page.
-      return parseHtml(source.slice(0, tag.endOffset) + '</title>' + source.slice(tag.endOffset))
-    }
+function parsePublicationHtml(source, pass = 0) {
+  if (!SELF_CLOSING.test(source)) return parseHtml(source)
+  // HTML ignores the XHTML closing slash here. Subsequent paragraphs can
+  // otherwise become fallback content or disappear inside a title or iframe.
+  // Only repair actual HTML tokens, never strings in scripts or SVG elements.
+  const repairs = []
+  const document = parseHtml(source, {
+    onParseError({ code, startOffset, endOffset }) {
+      if (code !== 'non-void-html-element-start-tag-with-trailing-solidus') return
+      const match = SELF_CLOSING.exec(source.slice(startOffset, endOffset))
+      if (match?.index === 0) repairs.push({ endOffset, name: match[1] })
+    },
+  })
+  if (!repairs.length) return document
+  let repaired = ''
+  let offset = 0
+  for (const { endOffset, name } of repairs) {
+    repaired += source.slice(offset, endOffset).replace(/\/\s*>$/, '>') + '</' + name + '>'
+    offset = endOffset
   }
-  return document
+  // A raw text element can hide the remaining tags on the first pass.
+  // Bound reparsing even for malformed input with many consecutive iframes.
+  const html = repaired + source.slice(offset)
+  return pass < 3 ? parsePublicationHtml(html, pass + 1) : parseHtml(html)
 }
 
 export function parseChapter(html, style = '') {
